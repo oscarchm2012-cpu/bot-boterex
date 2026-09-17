@@ -4,6 +4,7 @@ const {
   addMoney,
   getUserStats,
   getActiveFruitBuff,
+  getRawFruitBuff,
   getHighestPetStage,
   getChannelConfig,
 } = require('./database');
@@ -28,6 +29,16 @@ const fruitBuffInfo = new Map();
 // userId -> Timeout, żeby rozliczenie po wygaśnięciu buffa nie czekało do 10 sekund (kosmetyczne -
 // poprawność nie zależy od tego timera, patrz rawEarningAmount/settleEarningWindow).
 const fruitExpiryTimers = new Map();
+// userId -> { earning_enabled, multiplier } - migawka konfiguracji kanału obowiązująca przez CAŁY
+// aktualnie nierozliczony okres zarobkowy tej osoby (patrz snapshotChannelConfig). Bez tego zmiana
+// mnożnika/wyłączenia zarabiania przez admina w panelu (osobny proces, brak zdarzenia do bota)
+// zaliczałaby się wstecz do całego nierozliczonego okna, bo currentMoneyMultiplier bez override'u
+// czyta konfigurację kanału na żywo. W przeciwieństwie do owoców nie znamy dokładnego momentu
+// zmiany (panel nie zapisuje znacznika czasu), więc zamiast dzielić okno w konkretnym punkcie,
+// migawka obowiązuje przez całe okno i odświeża się dopiero PO jego rozliczeniu - zmiana zaczyna
+// realnie działać od następnego okna (staleność ograniczona do odstępu między rozliczeniami,
+// maks. ok. 10s przy normalnym działaniu).
+const channelSnapshot = new Map();
 
 function elapsedSeconds(startedAtMs) {
   return Math.floor((Date.now() - startedAtMs) / 1000);
@@ -40,9 +51,16 @@ function elapsedSeconds(startedAtMs) {
 // `fruitBonusOverride`, jeśli podany, zastępuje żywy odczyt buffa z bazy - używane przez
 // rawEarningAmount, gdy rozliczany fragment okna ma zapamiętany (ewentualnie już wygasły w bazie,
 // ale wciąż obowiązujący dla TEGO fragmentu) bonus z fruitBuffInfo.
-function currentMoneyMultiplier(userId, fruitBonusOverride) {
-  const session = activeVoiceSessions.get(userId);
-  const channelConfig = session ? getChannelConfig(session.channelId) : null;
+//
+// `channelConfigOverride`, jeśli podany, zastępuje żywy odczyt konfiguracji kanału - używane przez
+// rawEarningAmount, żeby rozliczenie całego okna korzystało z migawki sprzed ewentualnej zmiany
+// przez admina (patrz komentarz przy channelSnapshot), a nie z tego, co jest w bazie TERAZ.
+function currentMoneyMultiplier(userId, fruitBonusOverride, channelConfigOverride) {
+  let channelConfig = channelConfigOverride;
+  if (channelConfig === undefined) {
+    const session = activeVoiceSessions.get(userId);
+    channelConfig = session ? getChannelConfig(session.channelId) : null;
+  }
   if (!channelConfig || channelConfig.earning_enabled === 0) return 0;
 
   const stats = getUserStats(userId);
@@ -58,6 +76,13 @@ function currentMoneyMultiplier(userId, fruitBonusOverride) {
   return (duckMultiplier + fruitBonus) * channelConfig.multiplier;
 }
 
+// Konfiguracja kanału, na którym dana osoba obecnie jest, w kształcie zgodnym z getChannelConfig -
+// migawka do użycia przez cały nowo rozpoczynany okres zarobkowy (patrz channelSnapshot).
+function snapshotChannelConfig(userId) {
+  const session = activeVoiceSessions.get(userId);
+  return session ? getChannelConfig(session.channelId) : { earning_enabled: 0, multiplier: 1 };
+}
+
 // Zapamiętuje bonus i dokładny moment wygaśnięcia aktywowanego właśnie owocu, niezależnie od
 // bazy - patrz komentarz przy fruitBuffInfo. Wywołujący musi WCZEŚNIEJ rozliczyć dotychczasowy
 // czas (checkpointEarning) starym stanem, zanim nadpisze go nowym.
@@ -65,8 +90,30 @@ function recordFruitBuff(userId, bonus, expiresAtMs) {
   fruitBuffInfo.set(userId, { bonus, expiresAtMs });
 }
 
+// Zwraca fruitBuffInfo dla userId tylko jeśli wciąż jest potwierdzone przez bazę - broni przed
+// użyciem nieaktualnego bonusu, gdy admin wyczyścił buff bezpośrednio w panelu (osobny proces,
+// bot nie dostaje o tym żadnego zdarzenia). Jeśli buff zapamiętany w pamięci i tak już w pełni
+// wygasł przed `fromMs`, nie ma potrzeby pytać bazy - i tak nie zostanie użyty jako override.
+// W razie rozjazdu (baza pokazuje co innego niż to, co pamiętamy, albo buff w ogóle zniknął z
+// bazy) zapamiętany wpis jest kasowany - celowo NIE dzielimy wtedy okna w miejscu domniemanej
+// zmiany (nie znamy dokładnego momentu wyczyszczenia), tylko przestajemy stosować bonus dla
+// całego rozliczanego okna, żeby nie zawyżać wypłaty.
+function getValidFruitBuffInfo(userId, fromMs) {
+  const info = fruitBuffInfo.get(userId);
+  if (!info) return undefined;
+  if (info.expiresAtMs <= fromMs) return info;
+
+  const raw = getRawFruitBuff(userId);
+  if (!raw || raw.expiresAt !== info.expiresAtMs) {
+    fruitBuffInfo.delete(userId);
+    return undefined;
+  }
+  return info;
+}
+
 // Surowa (bez uwzględnienia carry) kwota zarobku za okno [fromMs, toMs), poprawnie podzielona na
-// granicy zapamiętanego wygaśnięcia buffa owocowego, jeśli ta granica mieści się w tym oknie.
+// granicy zapamiętanego wygaśnięcia buffa owocowego, jeśli ta granica mieści się w tym oknie, i
+// liczona z migawką konfiguracji kanału obowiązującą przez całe to okno (patrz channelSnapshot).
 // To jest JEDYNE miejsce liczące pieniądze za upływ czasu - i settleEarningWindow (rzeczywiste
 // rozliczenie), i getLiveMoney (podgląd na żywo) korzystają z tej samej funkcji, więc wynik nie
 // zależy od tego, KIEDY i PRZEZ CO (timer wygaśnięcia, okresowy flush co 10s, koniec sesji przy
@@ -74,26 +121,27 @@ function recordFruitBuff(userId, bonus, expiresAtMs) {
 function rawEarningAmount(userId, fromMs, toMs) {
   if (toMs <= fromMs) return 0;
 
-  const info = fruitBuffInfo.get(userId);
+  const channelConfig = channelSnapshot.get(userId);
+  const info = getValidFruitBuffInfo(userId, fromMs);
 
   if (info && info.expiresAtMs > fromMs && info.expiresAtMs < toMs) {
     // Buff wygasa W TRAKCIE tego okna - rozdziel dokładnie na granicy wygaśnięcia. Liczymy w
     // pełnej precyzji milisekundowej (żadnego pośredniego zaokrąglania do sekund w każdym
     // segmencie osobno), żeby podział nie tracił ułamków sekund na granicy.
-    const before = ((info.expiresAtMs - fromMs) / 1000) * currentMoneyMultiplier(userId, info.bonus);
-    const after = ((toMs - info.expiresAtMs) / 1000) * currentMoneyMultiplier(userId, undefined);
+    const before = ((info.expiresAtMs - fromMs) / 1000) * currentMoneyMultiplier(userId, info.bonus, channelConfig);
+    const after = ((toMs - info.expiresAtMs) / 1000) * currentMoneyMultiplier(userId, undefined, channelConfig);
     return before + after;
   }
 
   // Buff zapamiętany i obowiązujący przez całe to okno -> użyj go. W przeciwnym razie (brak
   // zapamiętanego buffa albo już w pełni wygasł przed tym oknem) -> żywy odczyt z bazy.
   const bonusOverride = info && info.expiresAtMs >= toMs ? info.bonus : undefined;
-  return ((toMs - fromMs) / 1000) * currentMoneyMultiplier(userId, bonusOverride);
+  return ((toMs - fromMs) / 1000) * currentMoneyMultiplier(userId, bonusOverride, channelConfig);
 }
 
-// Rzeczywiście kredytuje zarobek za okno [fromMs, toMs) (patrz rawEarningAmount) i sprząta
-// zapamiętany buff, jeśli okno sięgnęło już za granicę jego wygaśnięcia - od tego momentu jest
-// nieaktualny i kolejne okna mają wrócić do żywego odczytu z bazy.
+// Rzeczywiście kredytuje zarobek za okno [fromMs, toMs) (patrz rawEarningAmount), sprząta
+// zapamiętany buff, jeśli okno sięgnęło już za granicę jego wygaśnięcia (od tego momentu jest
+// nieaktualny), i odświeża migawkę konfiguracji kanału na kolejne okno.
 function settleEarningWindow(userId, username, fromMs, toMs) {
   if (toMs <= fromMs) return;
 
@@ -108,6 +156,8 @@ function settleEarningWindow(userId, username, fromMs, toMs) {
   if (info && info.expiresAtMs <= toMs) {
     fruitBuffInfo.delete(userId);
   }
+
+  channelSnapshot.set(userId, snapshotChannelConfig(userId));
 }
 
 function startVoiceSession(userId, channelId, channelName, muted = false) {
@@ -144,6 +194,7 @@ function endStreamSession(userId, username) {
 function startEarningSession(userId) {
   if (activeEarningSessions.has(userId)) return;
   activeEarningSessions.set(userId, Date.now());
+  channelSnapshot.set(userId, snapshotChannelConfig(userId));
 
   // Jeśli w pamięci brakuje informacji o buffie (np. bot wystartował, gdy ta osoba nie była
   // jeszcze na VC - index.js odtwarza fruitBuffInfo tylko dla tych już podłączonych w momencie

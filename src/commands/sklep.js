@@ -6,11 +6,14 @@ const { checkCooldown } = require('../cooldown');
 const COOLDOWN_MS = 5000;
 
 // Zawartość sklepu jest identyczna dla wszystkich przez cały dzień, więc kartę renderujemy
-// tylko raz na dobę (przy zmianie losowania), zamiast za każdym wywołaniem komendy.
+// tylko raz na dobę (przy zmianie losowania), zamiast za każdym wywołaniem komendy. Klucz musi
+// obejmować cenę/czas/bonus, nie tylko klucze owoców - inaczej edycja ceny owocu w panelu (bez
+// zmiany dzisiejszego wyboru owoców) nie unieważniłaby cache'u i karta pokazywałaby starą cenę,
+// mimo że /kup i tak liczy zawsze od świeżych danych z bazy.
 let cache = { key: null, buffer: null };
 
 async function getShopCardBuffer(fruits) {
-  const key = fruits.map((f) => f.key).join(',');
+  const key = fruits.map((f) => `${f.key}:${f.price}:${f.durationMin}:${f.bonus}`).join(',');
   if (cache.key !== key) {
     cache = { key, buffer: await renderShopCard({ fruits }) };
   }

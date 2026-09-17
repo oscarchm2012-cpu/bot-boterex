@@ -266,6 +266,15 @@ const selectActiveFruitBuff = db.prepare(`
   FROM users
   WHERE user_id = ? AND active_fruit_key IS NOT NULL AND active_fruit_expires_at > ?
 `);
+// W przeciwieństwie do selectActiveFruitBuff NIE filtruje po expires_at > now - używane przez
+// voiceTracker do potwierdzenia, że jego zapamiętany (w pamięci, przetrwa nawet wygaśnięcie w
+// bazie) bonus wciąż odpowiada temu, co faktycznie jest w bazie, żeby wykryć np. ręczne
+// wyczyszczenie buffa z panelu administratora (osobny proces) w trakcie jego trwania.
+const selectRawFruitBuff = db.prepare(`
+  SELECT active_fruit_key AS key, active_fruit_bonus AS bonus, active_fruit_expires_at AS expiresAt
+  FROM users
+  WHERE user_id = ? AND active_fruit_key IS NOT NULL
+`);
 
 const selectFruitCatalog = db.prepare(`
   SELECT key, name, price, duration_min AS durationMin, bonus
@@ -330,11 +339,17 @@ function addMessage(userId, username) {
   bumpMessages.run(userId);
 }
 
+// W transakcji - to dwa osobne zapisy (suma na koncie + rozbicie per kanał). Bez tego, gdyby
+// drugi zapis się nie powiódł (np. baza chwilowo zablokowana), pierwszy zostałby już zapisany;
+// ponowienie całego wywołania po takim częściowym niepowodzeniu doliczyłoby `seconds` po raz
+// drugi do voice_seconds, podwajając naliczony czas.
 function addVoiceTime(userId, username, channelId, channelName, seconds) {
   if (seconds <= 0) return;
-  ensureUser(userId, username);
-  bumpVoiceSeconds.run(seconds, userId);
-  upsertVoiceChannelTime.run(userId, channelId, channelName, seconds);
+  withTransaction(() => {
+    ensureUser(userId, username);
+    bumpVoiceSeconds.run(seconds, userId);
+    upsertVoiceChannelTime.run(userId, channelId, channelName, seconds);
+  });
 }
 
 function addStreamTime(userId, username, seconds) {
@@ -357,13 +372,19 @@ function getAllUsers() {
   return selectAllUsers.all();
 }
 
+// Bezpieczna liczba całkowita do zapisu w bazie - NaN/±Infinity (np. z ręcznie spreparowanego
+// żądania POST) zamieniane są na `fallback` zamiast trafić wprost do kolumny INTEGER.
+function safeInt(n, fallback = 0) {
+  return Math.trunc(safeNumber(n, fallback));
+}
+
 // Panel administratora: nadpisanie surowych statystyk użytkownika (bez zmiany last_seen logiki gry).
 function updateUserStats(userId, { messagesCount, voiceSeconds, streamSeconds, money, starterPetClaimed }) {
   updateUserStatsStmt.run(
-    messagesCount,
-    voiceSeconds,
-    streamSeconds,
-    money,
+    Math.max(0, safeInt(messagesCount)),
+    Math.max(0, safeInt(voiceSeconds)),
+    Math.max(0, safeInt(streamSeconds)),
+    safeInt(money),
     starterPetClaimed ? 1 : 0,
     userId,
   );
@@ -455,6 +476,11 @@ function getActiveFruitBuff(userId) {
   return selectActiveFruitBuff.get(userId, Date.now()) ?? null;
 }
 
+// Patrz komentarz przy selectRawFruitBuff - nie filtruje po wygaśnięciu.
+function getRawFruitBuff(userId) {
+  return selectRawFruitBuff.get(userId) ?? null;
+}
+
 function hasClaimedStarterPet(userId) {
   const stats = selectUser.get(userId);
   return Boolean(stats?.starter_pet_claimed);
@@ -499,13 +525,21 @@ function getFruit(key) {
   return selectFruit.get(key);
 }
 
+// Jak safeInt, ale bez obcinania do całkowitej - dla wartości, które mogą być ułamkowe (bonus).
+// `Number(x) || fallback` (poprzedni wariant tej ochrony) NIE łapie ±Infinity - Number('Infinity')
+// jest liczbą (a więc "prawdziwą" w sensie ||), więc trafiało wprost do bazy.
+function safeNumber(n, fallback) {
+  const num = Number(n);
+  return Number.isFinite(num) ? num : fallback;
+}
+
 function updateFruit(key, name, price, durationMin, bonus) {
   // Zabezpieczenie na poziomie bazy - niezależnie od tego, skąd przyszło żądanie (panel,
-  // bezpośrednie POST), cena/czas/bonus nie mogą wylądować jako ujemne albo zerowe wartości,
-  // które dałyby się wykorzystać przy zakupie (np. ujemna cena = zarabianie na "zakupie").
-  const safePrice = Math.max(0, Math.round(Number(price) || 0));
-  const safeDurationMin = Math.max(1, Math.round(Number(durationMin) || 1));
-  const safeBonus = Math.max(0, Number(bonus) || 0);
+  // bezpośrednie POST), cena/czas/bonus nie mogą wylądować jako ujemne, nieskończone albo NaN
+  // wartości, które dałyby się wykorzystać przy zakupie (np. ujemna cena = zarabianie na "zakupie").
+  const safePrice = Math.max(0, Math.round(safeNumber(price, 0)));
+  const safeDurationMin = Math.max(1, Math.round(safeNumber(durationMin, 1)));
+  const safeBonus = Math.max(0, safeNumber(bonus, 0));
   updateFruitStmt.run(name, safePrice, safeDurationMin, safeBonus, key);
 }
 
@@ -527,8 +561,13 @@ function syncChannel(channelId, channelName) {
 }
 
 // Wywoływane z panelu administratora - zapisuje konkretne ustawienia kanału.
+// Sanitizacja na poziomie bazy: NaN/±Infinity -> domyślny mnożnik x1, ujemne -> 0. Celowo NIE
+// używamy `Number(multiplier) || 1` - dla multiplier=0 (świadome wyzerowanie zarobków na kanale
+// mnożnikiem, niezależnie od przełącznika earningEnabled) `||` potraktowałoby 0 jako fałszywe
+// i po cichu zapisałoby x1 zamiast x0.
 function setChannelConfig(channelId, channelName, earningEnabled, multiplier) {
-  setChannelConfigStmt.run(channelId, channelName, earningEnabled ? 1 : 0, multiplier);
+  const safeMultiplier = Math.max(0, safeNumber(multiplier, 1));
+  setChannelConfigStmt.run(channelId, channelName, earningEnabled ? 1 : 0, safeMultiplier);
 }
 
 function deleteChannelConfig(channelId) {
@@ -572,6 +611,7 @@ module.exports = {
   buyShopItem,
   eatFruit,
   getActiveFruitBuff,
+  getRawFruitBuff,
   getAllUsers,
   updateUserStats,
   clearActiveFruitBuff,

@@ -55,8 +55,12 @@ const SORT_OPTIONS = {
 };
 
 app.get('/', (req, res) => {
-  const q = (req.query.q || '').trim();
-  const sort = SORT_OPTIONS[req.query.sort] ? req.query.sort : 'last_seen';
+  const q = (typeof req.query.q === 'string' ? req.query.q : '').trim();
+  // `SORT_OPTIONS[req.query.sort]` samo w sobie NIE wystarcza - dla np. ?sort=toString zwróci
+  // odziedziczony Object.prototype.toString (funkcję, więc "prawdziwy"), sort przejdzie walidację
+  // jako 'toString', a SORT_OPTIONS['toString'].get jest undefined -> crash panelu przy sortowaniu.
+  // hasOwnProperty gwarantuje, że trafiamy tylko we własne, zdefiniowane wyżej klucze.
+  const sort = Object.prototype.hasOwnProperty.call(SORT_OPTIONS, req.query.sort) ? req.query.sort : 'last_seen';
   const dir = req.query.dir === 'asc' ? 'asc' : req.query.dir === 'desc' ? 'desc' : SORT_OPTIONS[sort].defaultDir;
 
   let users = repo.getAllUsers().map(withDerived);
@@ -203,7 +207,10 @@ app.get('/channels', (req, res) => {
 
 app.post('/channels/:id', (req, res) => {
   const { channelName, earningEnabled, multiplier } = req.body;
-  repo.setChannelConfig(req.params.id, channelName, earningEnabled === 'on', Number(multiplier) || 1);
+  // Nie `Number(multiplier) || 1` - dla świadomego wyzerowania (mnożnik 0) `||` potraktowałoby 0
+  // jako fałszywe i po cichu zapisałoby x1. Przekazujemy surową wartość - setChannelConfig
+  // sanitizuje (NaN/±Infinity/ujemne) na poziomie bazy.
+  repo.setChannelConfig(req.params.id, channelName, earningEnabled === 'on', multiplier);
   res.redirect('/channels');
 });
 

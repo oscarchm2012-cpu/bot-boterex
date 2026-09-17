@@ -6,6 +6,7 @@ const {
   flushAll,
   flushOngoing,
   startVoiceSession,
+  startStreamSession,
   startEarningSession,
   recordFruitBuff,
   scheduleFruitExpiryCheckpoint,
@@ -77,6 +78,11 @@ client.once(Events.ClientReady, () => {
       startVoiceSession(voiceState.id, voiceState.channel.id, voiceState.channel.name, voiceState.mute);
       const channelAllowsEarning = getChannelConfig(voiceState.channel.id).earning_enabled !== 0;
       if (!voiceState.mute && channelAllowsEarning) startEarningSession(voiceState.id);
+
+      // Tak samo jak sesja głosowa/zarobkowa - trwający stream (udostępnianie ekranu) sprzed
+      // restartu też trzeba dogrywać, inaczej czas streamu przestaje się naliczać do końca
+      // streamu (nic po restarcie nie wie, że ta osoba streamuje, dopóki nie zacznie od nowa).
+      if (voiceState.streaming) startStreamSession(voiceState.id);
 
       // Pamięć śledzenia bonusów z owoców (fruitBuffInfo) też jest pusta po restarcie - bez tego
       // rozliczenie kogoś z wciąż aktywnym buffem sprzed restartu nie wiedziałoby o nim nic aż do
