@@ -2,6 +2,7 @@ const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const { getInventory, eatFruit, getFruit } = require('../database');
 const { getFruits } = require('../shop');
 const { formatDurationShort } = require('../utils');
+const { checkpointEarning, recordFruitBuff, scheduleFruitExpiryCheckpoint } = require('../voiceTracker');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -30,14 +31,24 @@ module.exports = {
       return;
     }
 
-    const success = eatFruit(userId, fruitKey, fruit.name, fruit.bonus, fruit.durationMin, 1);
-    if (!success) {
+    // Rozlicz dotychczasowy, jeszcze nieopłacony czas zarobkowy PRZED aktywacją nowego buffa -
+    // inaczej nowy (wyższy) mnożnik zaliczyłby się wstecz do czasu sprzed zjedzenia owocu.
+    checkpointEarning(userId, interaction.user.tag);
+
+    const expiresAt = eatFruit(userId, fruitKey, fruit.name, fruit.bonus, fruit.durationMin, 1);
+    if (!expiresAt) {
       await interaction.reply({
         content: 'Nie udało się zjeść owocu — spróbuj ponownie.',
         ephemeral: true,
       });
       return;
     }
+
+    // Zapamiętaj bonus i dokładny moment wygaśnięcia NIEZALEŻNIE od bazy - dzięki temu każde
+    // rozliczenie (timer, okresowy flush, koniec sesji) poprawnie rozdzieli okres na część przed
+    // i po wygaśnięciu, nawet jeśli w bazie buff jest już wtedy nieaktywny.
+    recordFruitBuff(userId, fruit.bonus, expiresAt);
+    scheduleFruitExpiryCheckpoint(userId, interaction.user.tag, expiresAt);
 
     const embed = new EmbedBuilder()
       .setColor(0x6c8cff)

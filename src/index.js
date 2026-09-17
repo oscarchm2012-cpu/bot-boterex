@@ -2,8 +2,15 @@ require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 const { Client, GatewayIntentBits, Collection, Events, ChannelType } = require('discord.js');
-const { flushAll, flushOngoing, startVoiceSession, startEarningSession } = require('./voiceTracker');
-const { syncChannel, getChannelConfig } = require('./database');
+const {
+  flushAll,
+  flushOngoing,
+  startVoiceSession,
+  startEarningSession,
+  recordFruitBuff,
+  scheduleFruitExpiryCheckpoint,
+} = require('./voiceTracker');
+const { syncChannel, getChannelConfig, getActiveFruitBuff } = require('./database');
 
 const FLUSH_INTERVAL_MS = 10_000;
 
@@ -67,9 +74,19 @@ client.once(Events.ClientReady, () => {
     // żeby restart bota nie zerował im trwającej sesji (i nie duplikował jej przy kolejnym evencie).
     for (const voiceState of guild.voiceStates.cache.values()) {
       if (!voiceState.channel || voiceState.member?.user?.bot) continue;
-      startVoiceSession(voiceState.id, voiceState.channel.id, voiceState.channel.name);
+      startVoiceSession(voiceState.id, voiceState.channel.id, voiceState.channel.name, voiceState.mute);
       const channelAllowsEarning = getChannelConfig(voiceState.channel.id).earning_enabled !== 0;
       if (!voiceState.mute && channelAllowsEarning) startEarningSession(voiceState.id);
+
+      // Pamięć śledzenia bonusów z owoców (fruitBuffInfo) też jest pusta po restarcie - bez tego
+      // rozliczenie kogoś z wciąż aktywnym buffem sprzed restartu nie wiedziałoby o nim nic aż do
+      // wygaśnięcia w bazie, więc czas SPRZED wygaśnięcia zostałby rozliczony stawką podstawową.
+      const activeFruit = getActiveFruitBuff(voiceState.id);
+      if (activeFruit) {
+        const username = voiceState.member?.user?.tag ?? voiceState.id;
+        recordFruitBuff(voiceState.id, activeFruit.bonus, activeFruit.expiresAt);
+        scheduleFruitExpiryCheckpoint(voiceState.id, username, activeFruit.expiresAt);
+      }
     }
   }
 

@@ -438,6 +438,8 @@ function buyShopItem(userId, username, itemKey, itemName, price) {
 
 // Zdjęcie owocu z ekwipunku, zapis do historii i aktywacja buffa (mnożnik na czas) w jednej transakcji.
 // Zjedzenie kolejnego owocu w trakcie trwania buffa nadpisuje poprzedni (nie sumują się).
+// Zwraca dokładny znacznik czasu wygaśnięcia (do precyzyjnego rozliczenia zarobków w
+// voiceTracker) albo `false`, jeśli zjedzenie się nie powiodło (np. brak owocu w ekwipunku).
 function eatFruit(userId, itemKey, itemName, bonus, durationMin, quantity = 1) {
   return withTransaction(() => {
     const consumed = consumeInventoryItemStmt.run(quantity, userId, itemKey, quantity);
@@ -445,7 +447,7 @@ function eatFruit(userId, itemKey, itemName, bonus, durationMin, quantity = 1) {
     insertEatenFruit.run(userId, itemKey, itemName);
     const expiresAt = Date.now() + durationMin * 60_000;
     activateFruitBuffStmt.run(itemKey, itemName, bonus, expiresAt, userId);
-    return true;
+    return expiresAt;
   });
 }
 

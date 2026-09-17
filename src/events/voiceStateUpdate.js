@@ -1,6 +1,7 @@
 const { Events } = require('discord.js');
 const {
   startVoiceSession,
+  setVoiceSessionMuted,
   endVoiceSession,
   startStreamSession,
   endStreamSession,
@@ -56,7 +57,7 @@ module.exports = {
       endVoiceSession(userId, username);
 
       if (newChannel) {
-        startVoiceSession(userId, newChannel.id, newChannel.name);
+        startVoiceSession(userId, newChannel.id, newChannel.name, newState.mute);
         if (!newState.mute && earningAllowedOn(newChannel)) {
           startEarningSession(userId);
         }
@@ -66,6 +67,8 @@ module.exports = {
 
     // Ten sam kanał - tylko zmiana wyciszenia decyduje o starcie/końcu zarabiania.
     if (!newChannel) return;
+
+    setVoiceSessionMuted(userId, newState.mute);
 
     if (oldState.mute && !newState.mute) {
       if (earningAllowedOn(newChannel)) startEarningSession(userId);
