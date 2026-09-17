@@ -103,11 +103,22 @@ app.get('/users/:id', (req, res) => {
     fruits,
     evolutionNames: EVOLUTION_NAMES,
     formatDurationShort,
+    conflict: req.query.conflict === '1',
   });
 });
 
 app.post('/users/:id', (req, res) => {
-  const { messagesCount, voiceSeconds, streamSeconds, money, starterPetClaimed } = req.body;
+  const { messagesCount, voiceSeconds, streamSeconds, money, starterPetClaimed, lastSeenAtLoad } = req.body;
+
+  // Ochrona przed nadpisaniem świeższych danych starym formularzem: jeśli last_seen zmienił się
+  // od momentu otwarcia strony (np. bot w międzyczasie dopisał aktywność/zarobek tej osobie),
+  // to znaczy że dane w tym formularzu są już nieaktualne - odrzucamy zapis zamiast pisać po nich.
+  const current = repo.getUserStats(req.params.id);
+  if (current && lastSeenAtLoad !== undefined && current.last_seen !== lastSeenAtLoad) {
+    res.redirect(`/users/${req.params.id}?conflict=1`);
+    return;
+  }
+
   repo.updateUserStats(req.params.id, {
     messagesCount: Number(messagesCount) || 0,
     voiceSeconds: Number(voiceSeconds) || 0,

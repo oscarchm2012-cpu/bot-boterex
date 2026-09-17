@@ -8,136 +8,169 @@ fs.mkdirSync(dataDir, { recursive: true });
 const db = new DatabaseSync(path.join(dataDir, 'stats.db'));
 db.exec('PRAGMA journal_mode = WAL');
 
-db.exec(`
-  CREATE TABLE IF NOT EXISTS users (
-    user_id TEXT PRIMARY KEY,
-    username TEXT NOT NULL,
-    messages_count INTEGER NOT NULL DEFAULT 0,
-    voice_seconds INTEGER NOT NULL DEFAULT 0,
-    stream_seconds INTEGER NOT NULL DEFAULT 0,
-    first_seen TEXT NOT NULL DEFAULT (datetime('now')),
-    last_seen TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-
-  CREATE TABLE IF NOT EXISTS voice_channel_time (
-    user_id TEXT NOT NULL,
-    channel_id TEXT NOT NULL,
-    channel_name TEXT NOT NULL,
-    seconds INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (user_id, channel_id)
-  );
-
-  CREATE TABLE IF NOT EXISTS pets (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT NOT NULL,
-    pet_name TEXT NOT NULL,
-    pet_emoji TEXT NOT NULL DEFAULT '',
-    obtained_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-
-  CREATE INDEX IF NOT EXISTS idx_pets_user ON pets(user_id);
-
-  CREATE TABLE IF NOT EXISTS shop_state (
-    shop_date TEXT PRIMARY KEY,
-    fruits TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS inventory (
-    user_id TEXT NOT NULL,
-    item_key TEXT NOT NULL,
-    item_name TEXT NOT NULL,
-    quantity INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-    PRIMARY KEY (user_id, item_key)
-  );
-
-  CREATE TABLE IF NOT EXISTS eaten_fruits (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT NOT NULL,
-    item_key TEXT NOT NULL,
-    item_name TEXT NOT NULL,
-    eaten_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-
-  CREATE INDEX IF NOT EXISTS idx_eaten_fruits_user ON eaten_fruits(user_id);
-
-  CREATE TABLE IF NOT EXISTS fruit_catalog (
-    key TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    price INTEGER NOT NULL,
-    duration_min INTEGER NOT NULL,
-    bonus REAL NOT NULL,
-    sort_order INTEGER NOT NULL DEFAULT 0
-  );
-
-  CREATE TABLE IF NOT EXISTS channel_config (
-    channel_id TEXT PRIMARY KEY,
-    channel_name TEXT NOT NULL,
-    earning_enabled INTEGER NOT NULL DEFAULT 1,
-    multiplier REAL NOT NULL DEFAULT 1.0
-  );
-`);
-
-const DEFAULT_FRUITS = [
-  { key: 'malina', name: 'Malina', price: 150, durationMin: 10, bonus: 0.5 },
-  { key: 'truskawka', name: 'Truskawka', price: 340, durationMin: 15, bonus: 0.75 },
-  { key: 'wisnia', name: 'Wiśnie', price: 600, durationMin: 20, bonus: 1 },
-  { key: 'jablko', name: 'Jabłko', price: 940, durationMin: 25, bonus: 1.25 },
-  { key: 'gruszka', name: 'Gruszka', price: 1350, durationMin: 30, bonus: 1.5 },
-  { key: 'pomarancza', name: 'Pomarańcza', price: 1840, durationMin: 35, bonus: 1.75 },
-  { key: 'cytryna', name: 'Cytryna', price: 2400, durationMin: 40, bonus: 2 },
-  { key: 'winogrono', name: 'Winogrona', price: 3040, durationMin: 45, bonus: 2.25 },
-  { key: 'brzoskwinia', name: 'Brzoskwinia', price: 3750, durationMin: 50, bonus: 2.5 },
-  { key: 'arbuz', name: 'Arbuz', price: 4950, durationMin: 60, bonus: 2.75 },
-  { key: 'borowka', name: 'Borówki', price: 6750, durationMin: 75, bonus: 3 },
-  { key: 'ananas', name: 'Ananas', price: 9450, durationMin: 90, bonus: 3.5 },
-];
-
-if (db.prepare(`SELECT COUNT(*) AS cnt FROM fruit_catalog`).get().cnt === 0) {
-  const seedFruit = db.prepare(`
-    INSERT INTO fruit_catalog (key, name, price, duration_min, bonus, sort_order)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
-  DEFAULT_FRUITS.forEach((fruit, index) => {
-    seedFruit.run(fruit.key, fruit.name, fruit.price, fruit.durationMin, fruit.bonus, index);
-  });
-}
-
-const userColumns = db.prepare(`PRAGMA table_info(users)`).all();
-if (!userColumns.some((c) => c.name === 'money')) {
-  db.exec(`ALTER TABLE users ADD COLUMN money INTEGER NOT NULL DEFAULT 0`);
-}
-if (!userColumns.some((c) => c.name === 'starter_pet_claimed')) {
-  db.exec(`ALTER TABLE users ADD COLUMN starter_pet_claimed INTEGER NOT NULL DEFAULT 0`);
-}
-if (!userColumns.some((c) => c.name === 'active_fruit_key')) {
-  db.exec(`
-    ALTER TABLE users ADD COLUMN active_fruit_key TEXT;
-    ALTER TABLE users ADD COLUMN active_fruit_name TEXT;
-    ALTER TABLE users ADD COLUMN active_fruit_bonus REAL;
-    ALTER TABLE users ADD COLUMN active_fruit_expires_at INTEGER;
-  `);
-}
-
-const petColumns = db.prepare(`PRAGMA table_info(pets)`).all();
-if (!petColumns.some((c) => c.name === 'stage')) {
-  db.exec(`ALTER TABLE pets ADD COLUMN stage INTEGER NOT NULL DEFAULT 1`);
-}
-
-// shop_state kiedyś trzymał tylko jeden ("dzisiejszy") wiersz z kolumną id o CHECK(id=1) -
-// migrujemy tę jedną datę do nowego schematu (jeden wiersz na dowolną datę), żeby dało się
-// konfigurować sklep na kilka dni do przodu.
-const shopStateColumns = db.prepare(`PRAGMA table_info(shop_state)`).all();
-if (shopStateColumns.some((c) => c.name === 'id')) {
-  db.exec(`ALTER TABLE shop_state RENAME TO shop_state_old`);
-  db.exec(`CREATE TABLE shop_state (shop_date TEXT PRIMARY KEY, fruits TEXT NOT NULL)`);
-  const oldRows = db.prepare(`SELECT shop_date, fruits FROM shop_state_old`).all();
-  const insertMigrated = db.prepare(`INSERT OR REPLACE INTO shop_state (shop_date, fruits) VALUES (?, ?)`);
-  for (const row of oldRows) {
-    insertMigrated.run(row.shop_date, row.fruits);
+// Owija kilka zapisów w jedną transakcję SQLite - albo wszystkie się powiodą, albo żaden
+// (np. odjęcie salda razem z dodaniem przedmiotu do ekwipunku przy zakupie). Zdefiniowana wyżej
+// (przed pierwszym użyciem w migracjach schematu poniżej) - deklaracja `function` i tak jest
+// hoistowana, ale fizyczna kolejność jest tu ważna dla czytelności.
+function withTransaction(fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
   }
-  db.exec(`DROP TABLE shop_state_old`);
 }
+
+// Całe tworzenie/migrowanie schematu w jednej transakcji - bez tego awaria procesu (np. brak
+// miejsca na dysku) w trakcie kilku kolejnych ALTER TABLE mogłaby zostawić bazę w połowie
+// zmigrowanym, niespójnym stanie (np. z nową kolumną, ale bez powiązanych z nią danych),
+// z którego przy kolejnym starcie bot już by się nie podniósł w przewidywalny sposób. SQLite,
+// w przeciwieństwie do wielu innych baz, obsługuje transakcyjne DDL, więc CREATE/ALTER TABLE da
+// się bezpiecznie wycofać.
+withTransaction(() => {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      user_id TEXT PRIMARY KEY,
+      username TEXT NOT NULL,
+      messages_count INTEGER NOT NULL DEFAULT 0,
+      voice_seconds INTEGER NOT NULL DEFAULT 0,
+      stream_seconds INTEGER NOT NULL DEFAULT 0,
+      first_seen TEXT NOT NULL DEFAULT (datetime('now')),
+      last_seen TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS voice_channel_time (
+      user_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      channel_name TEXT NOT NULL,
+      seconds INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, channel_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS pets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL,
+      pet_name TEXT NOT NULL,
+      pet_emoji TEXT NOT NULL DEFAULT '',
+      obtained_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_pets_user ON pets(user_id);
+
+    CREATE TABLE IF NOT EXISTS shop_state (
+      shop_date TEXT PRIMARY KEY,
+      fruits TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS inventory (
+      user_id TEXT NOT NULL,
+      item_key TEXT NOT NULL,
+      item_name TEXT NOT NULL,
+      quantity INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, item_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS eaten_fruits (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL,
+      item_key TEXT NOT NULL,
+      item_name TEXT NOT NULL,
+      eaten_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_eaten_fruits_user ON eaten_fruits(user_id);
+
+    CREATE TABLE IF NOT EXISTS fruit_catalog (
+      key TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      price INTEGER NOT NULL,
+      duration_min INTEGER NOT NULL,
+      bonus REAL NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS channel_config (
+      channel_id TEXT PRIMARY KEY,
+      channel_name TEXT NOT NULL,
+      earning_enabled INTEGER NOT NULL DEFAULT 1,
+      multiplier REAL NOT NULL DEFAULT 1.0,
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+
+  const DEFAULT_FRUITS = [
+    { key: 'malina', name: 'Malina', price: 150, durationMin: 10, bonus: 0.5 },
+    { key: 'truskawka', name: 'Truskawka', price: 340, durationMin: 15, bonus: 0.75 },
+    { key: 'wisnia', name: 'Wiśnie', price: 600, durationMin: 20, bonus: 1 },
+    { key: 'jablko', name: 'Jabłko', price: 940, durationMin: 25, bonus: 1.25 },
+    { key: 'gruszka', name: 'Gruszka', price: 1350, durationMin: 30, bonus: 1.5 },
+    { key: 'pomarancza', name: 'Pomarańcza', price: 1840, durationMin: 35, bonus: 1.75 },
+    { key: 'cytryna', name: 'Cytryna', price: 2400, durationMin: 40, bonus: 2 },
+    { key: 'winogrono', name: 'Winogrona', price: 3040, durationMin: 45, bonus: 2.25 },
+    { key: 'brzoskwinia', name: 'Brzoskwinia', price: 3750, durationMin: 50, bonus: 2.5 },
+    { key: 'arbuz', name: 'Arbuz', price: 4950, durationMin: 60, bonus: 2.75 },
+    { key: 'borowka', name: 'Borówki', price: 6750, durationMin: 75, bonus: 3 },
+    { key: 'ananas', name: 'Ananas', price: 9450, durationMin: 90, bonus: 3.5 },
+  ];
+
+  if (db.prepare(`SELECT COUNT(*) AS cnt FROM fruit_catalog`).get().cnt === 0) {
+    const seedFruit = db.prepare(`
+      INSERT INTO fruit_catalog (key, name, price, duration_min, bonus, sort_order)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    DEFAULT_FRUITS.forEach((fruit, index) => {
+      seedFruit.run(fruit.key, fruit.name, fruit.price, fruit.durationMin, fruit.bonus, index);
+    });
+  }
+
+  const userColumns = db.prepare(`PRAGMA table_info(users)`).all();
+  if (!userColumns.some((c) => c.name === 'money')) {
+    db.exec(`ALTER TABLE users ADD COLUMN money INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userColumns.some((c) => c.name === 'starter_pet_claimed')) {
+    db.exec(`ALTER TABLE users ADD COLUMN starter_pet_claimed INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userColumns.some((c) => c.name === 'active_fruit_key')) {
+    db.exec(`
+      ALTER TABLE users ADD COLUMN active_fruit_key TEXT;
+      ALTER TABLE users ADD COLUMN active_fruit_name TEXT;
+      ALTER TABLE users ADD COLUMN active_fruit_bonus REAL;
+      ALTER TABLE users ADD COLUMN active_fruit_expires_at INTEGER;
+    `);
+  }
+
+  const petColumns = db.prepare(`PRAGMA table_info(pets)`).all();
+  if (!petColumns.some((c) => c.name === 'stage')) {
+    db.exec(`ALTER TABLE pets ADD COLUMN stage INTEGER NOT NULL DEFAULT 1`);
+  }
+
+  // Kolumna dodana już po pierwszym wdrożeniu channel_config - istniejące bazy jej nie mają.
+  // Domyślna wartość 0 (epoka) oznacza "nigdy ręcznie nie zmieniane przez admina", co
+  // voiceTracker traktuje tak samo jak każdy inny znacznik czasu (patrz channelSnapshot).
+  const channelConfigColumns = db.prepare(`PRAGMA table_info(channel_config)`).all();
+  if (!channelConfigColumns.some((c) => c.name === 'updated_at')) {
+    db.exec(`ALTER TABLE channel_config ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`);
+  }
+
+  // shop_state kiedyś trzymał tylko jeden ("dzisiejszy") wiersz z kolumną id o CHECK(id=1) -
+  // migrujemy tę jedną datę do nowego schematu (jeden wiersz na dowolną datę), żeby dało się
+  // konfigurować sklep na kilka dni do przodu.
+  const shopStateColumns = db.prepare(`PRAGMA table_info(shop_state)`).all();
+  if (shopStateColumns.some((c) => c.name === 'id')) {
+    db.exec(`ALTER TABLE shop_state RENAME TO shop_state_old`);
+    db.exec(`CREATE TABLE shop_state (shop_date TEXT PRIMARY KEY, fruits TEXT NOT NULL)`);
+    const oldRows = db.prepare(`SELECT shop_date, fruits FROM shop_state_old`).all();
+    const insertMigrated = db.prepare(`INSERT OR REPLACE INTO shop_state (shop_date, fruits) VALUES (?, ?)`);
+    for (const row of oldRows) {
+      insertMigrated.run(row.shop_date, row.fruits);
+    }
+    db.exec(`DROP TABLE shop_state_old`);
+  }
+});
 
 const upsertUser = db.prepare(`
   INSERT INTO users (user_id, username) VALUES (?, ?)
@@ -294,17 +327,22 @@ const selectAllChannelConfigs = db.prepare(`SELECT * FROM channel_config ORDER B
 // Wywoływane przez bota przy synchronizacji z Discordem - dogrywa nazwę, ale NIE nadpisuje
 // ustawień zarabiania/mnożnika, jeśli admin już je skonfigurował.
 const syncChannelStmt = db.prepare(`
-  INSERT INTO channel_config (channel_id, channel_name, earning_enabled, multiplier)
-  VALUES (?, ?, 1, 1.0)
+  INSERT INTO channel_config (channel_id, channel_name, earning_enabled, multiplier, updated_at)
+  VALUES (?, ?, 1, 1.0, 0)
   ON CONFLICT(channel_id) DO UPDATE SET channel_name = excluded.channel_name
 `);
+// `updated_at` zapisywane tylko tutaj (nigdy przez syncChannelStmt) - to jedyny zapis
+// odpowiadający realnej decyzji admina, a voiceTracker używa zmiany tego znacznika, żeby
+// wykryć edycję z panelu (osobny proces) i rozliczyć zarobki dokładnie od tego momentu, zamiast
+// wstecz dla całego jeszcze nierozliczonego okna - patrz channelSnapshot w voiceTracker.js.
 const setChannelConfigStmt = db.prepare(`
-  INSERT INTO channel_config (channel_id, channel_name, earning_enabled, multiplier)
-  VALUES (?, ?, ?, ?)
+  INSERT INTO channel_config (channel_id, channel_name, earning_enabled, multiplier, updated_at)
+  VALUES (?, ?, ?, ?, ?)
   ON CONFLICT(channel_id) DO UPDATE SET
     channel_name = excluded.channel_name,
     earning_enabled = excluded.earning_enabled,
-    multiplier = excluded.multiplier
+    multiplier = excluded.multiplier,
+    updated_at = excluded.updated_at
 `);
 const deleteChannelConfigStmt = db.prepare(`DELETE FROM channel_config WHERE channel_id = ?`);
 
@@ -315,20 +353,6 @@ const topUsersQueries = Object.fromEntries(
     db.prepare(`SELECT * FROM users ORDER BY ${column} DESC, username ASC LIMIT ? OFFSET ?`),
   ]),
 );
-
-// Owija kilka zapisów w jedną transakcję SQLite - albo wszystkie się powiodą, albo żaden
-// (np. odjęcie salda razem z dodaniem przedmiotu do ekwipunku przy zakupie).
-function withTransaction(fn) {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-}
 
 function ensureUser(userId, username) {
   upsertUser.run(userId, username);
@@ -543,7 +567,7 @@ function updateFruit(key, name, price, durationMin, bonus) {
   updateFruitStmt.run(name, safePrice, safeDurationMin, safeBonus, key);
 }
 
-const DEFAULT_CHANNEL_CONFIG = { earning_enabled: 1, multiplier: 1 };
+const DEFAULT_CHANNEL_CONFIG = { earning_enabled: 1, multiplier: 1, updated_at: 0 };
 
 // Zwraca zapisaną konfigurację kanału albo domyślną (zarabianie włączone, mnożnik x1),
 // jeśli admin nigdy go nie dotknął w panelu.
@@ -567,7 +591,7 @@ function syncChannel(channelId, channelName) {
 // i po cichu zapisałoby x1 zamiast x0.
 function setChannelConfig(channelId, channelName, earningEnabled, multiplier) {
   const safeMultiplier = Math.max(0, safeNumber(multiplier, 1));
-  setChannelConfigStmt.run(channelId, channelName, earningEnabled ? 1 : 0, safeMultiplier);
+  setChannelConfigStmt.run(channelId, channelName, earningEnabled ? 1 : 0, safeMultiplier, Date.now());
 }
 
 function deleteChannelConfig(channelId) {

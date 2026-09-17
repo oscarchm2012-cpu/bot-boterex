@@ -29,15 +29,14 @@ const fruitBuffInfo = new Map();
 // userId -> Timeout, żeby rozliczenie po wygaśnięciu buffa nie czekało do 10 sekund (kosmetyczne -
 // poprawność nie zależy od tego timera, patrz rawEarningAmount/settleEarningWindow).
 const fruitExpiryTimers = new Map();
-// userId -> { earning_enabled, multiplier } - migawka konfiguracji kanału obowiązująca przez CAŁY
-// aktualnie nierozliczony okres zarobkowy tej osoby (patrz snapshotChannelConfig). Bez tego zmiana
-// mnożnika/wyłączenia zarabiania przez admina w panelu (osobny proces, brak zdarzenia do bota)
-// zaliczałaby się wstecz do całego nierozliczonego okna, bo currentMoneyMultiplier bez override'u
-// czyta konfigurację kanału na żywo. W przeciwieństwie do owoców nie znamy dokładnego momentu
-// zmiany (panel nie zapisuje znacznika czasu), więc zamiast dzielić okno w konkretnym punkcie,
-// migawka obowiązuje przez całe okno i odświeża się dopiero PO jego rozliczeniu - zmiana zaczyna
-// realnie działać od następnego okna (staleność ograniczona do odstępu między rozliczeniami,
-// maks. ok. 10s przy normalnym działaniu).
+// userId -> { earning_enabled, multiplier, updated_at, ... } - migawka konfiguracji kanału sprzed
+// ostatniego rozliczenia (patrz snapshotChannelConfig). Bez tego zmiana mnożnika/wyłączenia
+// zarabiania przez admina w panelu (osobny proces, brak zdarzenia do bota) zaliczałaby się wstecz
+// do całego nierozliczonego okna, bo currentMoneyMultiplier bez override'u czyta konfigurację
+// kanału na żywo. channel_config.updated_at (ustawiane tylko przez panel, nie przez bota) pozwala
+// wykryć DOKŁADNY moment zmiany, jeśli mieści się w rozliczanym oknie, i podzielić je tam - tak
+// samo jak przy wygaśnięciu buffa owocowego (patrz rawEarningAmount). Odświeżana dopiero PO
+// rozliczeniu okna, w którym zmianę wykryto.
 const channelSnapshot = new Map();
 
 function elapsedSeconds(startedAtMs) {
@@ -112,8 +111,14 @@ function getValidFruitBuffInfo(userId, fromMs) {
 }
 
 // Surowa (bez uwzględnienia carry) kwota zarobku za okno [fromMs, toMs), poprawnie podzielona na
-// granicy zapamiętanego wygaśnięcia buffa owocowego, jeśli ta granica mieści się w tym oknie, i
-// liczona z migawką konfiguracji kanału obowiązującą przez całe to okno (patrz channelSnapshot).
+// KAŻDEJ granicy, która mieści się w tym oknie: wygaśnięciu zapamiętanego buffa owocowego (znamy
+// dokładny moment - patrz fruitBuffInfo) i zmianie konfiguracji kanału przez admina w panelu
+// (wykrywanej po zmianie channel_config.updated_at - patrz channelSnapshot). Obie granice mogą
+// wystąpić niezależnie od siebie w tym samym oknie, więc liczymy to ogólnie: zbieramy wszystkie
+// istotne punkty podziału, sortujemy i dla każdego powstałego odcinka dobieramy właściwy
+// bonus/konfigurację kanału. Liczymy w pełnej precyzji milisekundowej (żadnego pośredniego
+// zaokrąglania do sekund per odcinek), żeby podział nie tracił ułamków sekund na granicach.
+//
 // To jest JEDYNE miejsce liczące pieniądze za upływ czasu - i settleEarningWindow (rzeczywiste
 // rozliczenie), i getLiveMoney (podgląd na żywo) korzystają z tej samej funkcji, więc wynik nie
 // zależy od tego, KIEDY i PRZEZ CO (timer wygaśnięcia, okresowy flush co 10s, koniec sesji przy
@@ -121,22 +126,36 @@ function getValidFruitBuffInfo(userId, fromMs) {
 function rawEarningAmount(userId, fromMs, toMs) {
   if (toMs <= fromMs) return 0;
 
-  const channelConfig = channelSnapshot.get(userId);
-  const info = getValidFruitBuffInfo(userId, fromMs);
+  const fruitInfo = getValidFruitBuffInfo(userId, fromMs);
+  const cachedChannel = channelSnapshot.get(userId);
+  const liveChannel = snapshotChannelConfig(userId);
+  const channelChangedAt =
+    cachedChannel && liveChannel && liveChannel.updated_at !== cachedChannel.updated_at
+      ? liveChannel.updated_at
+      : null;
 
-  if (info && info.expiresAtMs > fromMs && info.expiresAtMs < toMs) {
-    // Buff wygasa W TRAKCIE tego okna - rozdziel dokładnie na granicy wygaśnięcia. Liczymy w
-    // pełnej precyzji milisekundowej (żadnego pośredniego zaokrąglania do sekund w każdym
-    // segmencie osobno), żeby podział nie tracił ułamków sekund na granicy.
-    const before = ((info.expiresAtMs - fromMs) / 1000) * currentMoneyMultiplier(userId, info.bonus, channelConfig);
-    const after = ((toMs - info.expiresAtMs) / 1000) * currentMoneyMultiplier(userId, undefined, channelConfig);
-    return before + after;
+  const boundaries = new Set([fromMs, toMs]);
+  if (fruitInfo && fruitInfo.expiresAtMs > fromMs && fruitInfo.expiresAtMs < toMs) {
+    boundaries.add(fruitInfo.expiresAtMs);
   }
+  if (channelChangedAt !== null && channelChangedAt > fromMs && channelChangedAt < toMs) {
+    boundaries.add(channelChangedAt);
+  }
+  const points = [...boundaries].sort((a, b) => a - b);
 
-  // Buff zapamiętany i obowiązujący przez całe to okno -> użyj go. W przeciwnym razie (brak
-  // zapamiętanego buffa albo już w pełni wygasł przed tym oknem) -> żywy odczyt z bazy.
-  const bonusOverride = info && info.expiresAtMs >= toMs ? info.bonus : undefined;
-  return ((toMs - fromMs) / 1000) * currentMoneyMultiplier(userId, bonusOverride, channelConfig);
+  let total = 0;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const segFrom = points[i];
+    const segTo = points[i + 1];
+    if (segTo <= segFrom) continue;
+
+    const bonusOverride = fruitInfo && fruitInfo.expiresAtMs > segFrom ? fruitInfo.bonus : undefined;
+    const channelForSegment =
+      channelChangedAt !== null && segFrom >= channelChangedAt ? liveChannel : (cachedChannel ?? liveChannel);
+
+    total += ((segTo - segFrom) / 1000) * currentMoneyMultiplier(userId, bonusOverride, channelForSegment);
+  }
+  return total;
 }
 
 // Rzeczywiście kredytuje zarobek za okno [fromMs, toMs) (patrz rawEarningAmount), sprząta
@@ -172,11 +191,14 @@ function setVoiceSessionMuted(userId, muted) {
   if (session) session.muted = muted;
 }
 
+// Zapis do bazy PRZED usunięciem sesji z pamięci - jeśli addVoiceTime rzuci (np. baza chwilowo
+// niedostępna), sesja zostaje i przy kolejnej próbie policzy się od tego samego joinedAt, zamiast
+// bezpowrotnie zgubić ten czas (co działoby się, gdyby usunąć wpis z mapy przed udanym zapisem).
 function endVoiceSession(userId, username) {
   const session = activeVoiceSessions.get(userId);
   if (!session) return;
-  activeVoiceSessions.delete(userId);
   addVoiceTime(userId, username, session.channelId, session.channelName, elapsedSeconds(session.joinedAt));
+  activeVoiceSessions.delete(userId);
 }
 
 function startStreamSession(userId) {
@@ -187,8 +209,8 @@ function startStreamSession(userId) {
 function endStreamSession(userId, username) {
   const startedAt = activeStreamSessions.get(userId);
   if (!startedAt) return;
-  activeStreamSessions.delete(userId);
   addStreamTime(userId, username, elapsedSeconds(startedAt));
+  activeStreamSessions.delete(userId);
 }
 
 function startEarningSession(userId) {
@@ -213,8 +235,8 @@ function startEarningSession(userId) {
 function endEarningSession(userId, username) {
   const startedAt = activeEarningSessions.get(userId);
   if (!startedAt) return;
-  activeEarningSessions.delete(userId);
   settleEarningWindow(userId, username, startedAt, Date.now());
+  activeEarningSessions.delete(userId);
 }
 
 // Rozlicza dotychczasowy, jeszcze nieopłacony czas zarobkowy TUŻ PRZED zmianą czegoś, co wpływa
@@ -246,18 +268,29 @@ function scheduleFruitExpiryCheckpoint(userId, username, expiresAtMs) {
   fruitExpiryTimers.set(userId, timer);
 }
 
+// Izoluje błąd zapisu dla JEDNEJ osoby, żeby nie przerwał pętli i nie zablokował rozliczenia
+// reszty (bez tego jeden nieudany zapis w setIntervalu zatrzymywałby flush dla wszystkich
+// pozostałych użytkowników w tym ticku, a wyjątek poleciałby dalej jako niezłapany).
+function safely(userId, fn) {
+  try {
+    fn();
+  } catch (error) {
+    console.error(`Błąd rozliczenia dla użytkownika ${userId}:`, error);
+  }
+}
+
 // Zapisuje wszystkie aktywne sesje do bazy, np. przy zamykaniu bota.
 // Kolejność ma znaczenie: earning musi rozliczyć się PRZED zamknięciem sesji głosowej,
 // bo mnożnik kanału jest odczytywany z wciąż aktywnej sesji głosowej danej osoby.
 function flushAll(getUsername) {
   for (const userId of [...activeEarningSessions.keys()]) {
-    endEarningSession(userId, getUsername(userId));
+    safely(userId, () => endEarningSession(userId, getUsername(userId)));
   }
   for (const userId of [...activeVoiceSessions.keys()]) {
-    endVoiceSession(userId, getUsername(userId));
+    safely(userId, () => endVoiceSession(userId, getUsername(userId)));
   }
   for (const userId of [...activeStreamSessions.keys()]) {
-    endStreamSession(userId, getUsername(userId));
+    safely(userId, () => endStreamSession(userId, getUsername(userId)));
   }
 }
 
@@ -271,39 +304,47 @@ function flushOngoing(getUsername) {
   // włączy zarabianie na kanale w trakcie czyjejś obecności - zarabianie wznawia się samo przy
   // najbliższym ticku, bez potrzeby zmiany kanału/wyciszenia przez użytkownika.
   for (const [userId, session] of activeVoiceSessions) {
-    const shouldEarn = !session.muted && getChannelConfig(session.channelId).earning_enabled !== 0;
-    const isEarning = activeEarningSessions.has(userId);
-    if (shouldEarn && !isEarning) {
-      startEarningSession(userId);
-    } else if (!shouldEarn && isEarning) {
-      endEarningSession(userId, getUsername(userId));
-    }
+    safely(userId, () => {
+      const shouldEarn = !session.muted && getChannelConfig(session.channelId).earning_enabled !== 0;
+      const isEarning = activeEarningSessions.has(userId);
+      if (shouldEarn && !isEarning) {
+        startEarningSession(userId);
+      } else if (!shouldEarn && isEarning) {
+        endEarningSession(userId, getUsername(userId));
+      }
+    });
   }
 
   for (const [userId, session] of activeVoiceSessions) {
-    const seconds = Math.floor((now - session.joinedAt) / 1000);
-    if (seconds > 0) {
-      addVoiceTime(userId, getUsername(userId), session.channelId, session.channelName, seconds);
-      session.joinedAt = now;
-    }
+    safely(userId, () => {
+      const seconds = Math.floor((now - session.joinedAt) / 1000);
+      if (seconds > 0) {
+        addVoiceTime(userId, getUsername(userId), session.channelId, session.channelName, seconds);
+        session.joinedAt = now;
+      }
+    });
   }
 
   for (const [userId, startedAt] of activeStreamSessions) {
-    const seconds = Math.floor((now - startedAt) / 1000);
-    if (seconds > 0) {
-      addStreamTime(userId, getUsername(userId), seconds);
-      activeStreamSessions.set(userId, now);
-    }
+    safely(userId, () => {
+      const seconds = Math.floor((now - startedAt) / 1000);
+      if (seconds > 0) {
+        addStreamTime(userId, getUsername(userId), seconds);
+        activeStreamSessions.set(userId, now);
+      }
+    });
   }
 
   // WAŻNE: to samo settleEarningWindow, które woła checkpointEarning/endEarningSession - dzięki
   // temu okresowy flush poprawnie dzieli okno na granicy wygaśnięcia buffa owocowego dokładnie
   // tak samo, jak zrobiłby to zaplanowany timer, gdyby zdążył odpalić się pierwszy.
   for (const [userId, startedAt] of activeEarningSessions) {
-    if (now > startedAt) {
-      settleEarningWindow(userId, getUsername(userId), startedAt, now);
-      activeEarningSessions.set(userId, now);
-    }
+    safely(userId, () => {
+      if (now > startedAt) {
+        settleEarningWindow(userId, getUsername(userId), startedAt, now);
+        activeEarningSessions.set(userId, now);
+      }
+    });
   }
 }
 

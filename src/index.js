@@ -32,13 +32,23 @@ for (const file of fs.readdirSync(commandsPath).filter((f) => f.endsWith('.js'))
   client.commands.set(command.data.name, command);
 }
 
-// Owija handler eventu tak, żeby odrzucona obietnica nigdy nie wyleciała jako
-// unhandled rejection (co przy domyślnych ustawieniach Node może ubić cały proces).
+// Owija handler eventu tak, żeby żaden błąd z niego nigdy nie wyleciał dalej - ani odrzucona
+// obietnica (async execute), ani zwykły synchroniczny throw (część handlerów, np.
+// voiceStateUpdate, messageCreate, channelCreate/Update/Delete, ready, to zwykłe funkcje, nie
+// async). Sam `Promise.resolve(event.execute(...)).catch(...)` łapie TYLKO odrzucenia - gdy
+// execute rzuci synchronicznie, dzieje się to jeszcze przed wywołaniem Promise.resolve(), więc
+// wyjątek leciałby dalej przez EventEmitter Discord.js (który go nie łapie) i musiałby dopiero
+// zostać złapany awaryjnie przez globalny handler `uncaughtException` w Node - a po nim proces
+// jest oficjalnie w niezdefiniowanym stanie i kontynuowanie działania nie jest zalecane.
 function safeHandler(event) {
   return (...args) => {
-    Promise.resolve(event.execute(...args, client)).catch((error) => {
+    try {
+      Promise.resolve(event.execute(...args, client)).catch((error) => {
+        console.error(`Błąd w obsłudze eventu ${event.name}:`, error);
+      });
+    } catch (error) {
       console.error(`Błąd w obsłudze eventu ${event.name}:`, error);
-    });
+    }
   };
 }
 
@@ -97,7 +107,11 @@ client.once(Events.ClientReady, () => {
   }
 
   setInterval(() => {
-    flushOngoing((userId) => client.users.cache.get(userId)?.tag ?? userId);
+    try {
+      flushOngoing((userId) => client.users.cache.get(userId)?.tag ?? userId);
+    } catch (error) {
+      console.error('Błąd podczas okresowego flusha:', error);
+    }
   }, FLUSH_INTERVAL_MS);
 });
 

@@ -6,7 +6,11 @@
 
 <div class="card">
   <h2 style="margin-top:0">Statystyki</h2>
+  <% if (typeof conflict !== 'undefined' && conflict) { %>
+    <p style="color:#f05a5a">Dane zmieniły się (np. bot dopisał aktywność), zanim zapisano ten formularz — nie nadpisano ich. Wartości poniżej są aktualne, sprawdź je i zapisz ponownie.</p>
+  <% } %>
   <form method="POST" action="/users/<%= user.user_id %>">
+    <input type="hidden" name="lastSeenAtLoad" value="<%= user.last_seen %>" />
     <div class="form-grid">
       <div>
         <label>Wiadomości</label>
