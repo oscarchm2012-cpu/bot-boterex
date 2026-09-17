@@ -1,5 +1,5 @@
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
-const { getInventory, eatFruit, getFruit } = require('../database');
+const { getInventory, eatFruit, getFruit, getActiveFruitBuff } = require('../database');
 const { getFruits } = require('../shop');
 const { formatDurationShort } = require('../utils');
 const { checkpointEarning, recordFruitBuff, scheduleFruitExpiryCheckpoint } = require('../voiceTracker');
@@ -26,6 +26,16 @@ module.exports = {
     if (!owned || owned.quantity <= 0) {
       await interaction.reply({
         content: `Nie masz w ekwipunku **${fruit.name}**. Sprawdź \`/ekwipunek\` albo kup w \`/sklep\` (\`/kup\`).`,
+        ephemeral: true,
+      });
+      return;
+    }
+
+    const activeFruit = getActiveFruitBuff(userId);
+    if (activeFruit) {
+      const remainingMin = Math.max(1, Math.ceil((activeFruit.expiresAt - Date.now()) / 60_000));
+      await interaction.reply({
+        content: `Masz już aktywny owoc: **${activeFruit.name}** (jeszcze ${formatDurationShort(remainingMin * 60)}). Poczekaj, aż jego działanie się skończy, zanim zjesz kolejny.`,
         ephemeral: true,
       });
       return;
