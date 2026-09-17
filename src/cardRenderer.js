@@ -822,7 +822,7 @@ async function renderProfileCard({
       w: colW,
       h: row2H,
       label: 'Owoc',
-      value: 'Wkrótce',
+      value: 'Brak aktywnego owocka',
       icon: drawFruitIcon,
     });
   }
