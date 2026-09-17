@@ -218,8 +218,12 @@ const bumpMoney = db.prepare(`
   UPDATE users SET money = money + ?, version = version + 1, last_seen = datetime('now') WHERE user_id = ?
 `);
 
+// `version` musi rosnąć też tutaj - to jedna z dwóch instrukcji (obok bumpMoney) zmieniających
+// `money`, pole edytowalne w formularzu admina. Bez tego zakup (spendMoney/buyShopItem) nie
+// unieważniał wersji, którą trzymał otwarty formularz, więc jego zapis po zakupie cichcem
+// przywracał saldo sprzed zakupu, mimo że przedmiot został już wydany.
 const spendMoneyStmt = db.prepare(`
-  UPDATE users SET money = money - ?, last_seen = datetime('now') WHERE user_id = ? AND money >= ?
+  UPDATE users SET money = money - ?, version = version + 1, last_seen = datetime('now') WHERE user_id = ? AND money >= ?
 `);
 
 const upsertVoiceChannelTime = db.prepare(`
