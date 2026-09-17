@@ -1,0 +1,69 @@
+<%- include('partials/header', { title: 'Użytkownicy' }) %>
+
+<h1>Użytkownicy</h1>
+
+<div class="card">
+  <form method="GET" action="/" class="search-row">
+    <input
+      type="text"
+      name="q"
+      value="<%= q %>"
+      placeholder="Szukaj po nazwie lub ID..."
+      style="max-width:320px"
+    />
+    <select name="sort">
+      <% Object.entries(sortOptions).forEach(([key, opt]) => { %>
+        <option value="<%= key %>" <%= key === sort ? 'selected' : '' %>><%= opt.label %></option>
+      <% }) %>
+    </select>
+    <select name="dir">
+      <option value="desc" <%= dir === 'desc' ? 'selected' : '' %>>Malejąco</option>
+      <option value="asc" <%= dir === 'asc' ? 'selected' : '' %>>Rosnąco</option>
+    </select>
+    <button type="submit">Filtruj</button>
+    <% if (q || sort !== 'last_seen' || dir !== 'desc') { %>
+      <a class="btn secondary" href="/">Wyczyść</a>
+    <% } %>
+  </form>
+</div>
+
+<div class="card">
+  <% if (users.length === 0) { %>
+    <p class="empty">
+      <% if (q) { %>
+        Brak wyników dla "<%= q %>".
+      <% } else { %>
+        Baza jest pusta — nikt jeszcze nie napisał wiadomości ani nie wszedł na kanał głosowy.
+      <% } %>
+    </p>
+  <% } else { %>
+    <table>
+      <thead>
+        <tr>
+          <th>Użytkownik</th>
+          <th>Poziom</th>
+          <th>Wiadomości</th>
+          <th>Czas na VC</th>
+          <th>Pieniądze</th>
+          <th>Ostatnia aktywność</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        <% users.forEach((user) => { %>
+          <tr>
+            <td><%= user.username %><br /><span class="muted"><%= user.user_id %></span></td>
+            <td><span class="pill">Lv. <%= user.level %></span> <span class="muted"><%= user.evolutionName %></span></td>
+            <td><%= user.messages_count %></td>
+            <td><%= user.voiceFormatted %></td>
+            <td><%= user.moneyFormatted %></td>
+            <td class="muted"><%= user.last_seen %></td>
+            <td><a class="btn" href="/users/<%= user.user_id %>">Edytuj</a></td>
+          </tr>
+        <% }) %>
+      </tbody>
+    </table>
+  <% } %>
+</div>
+
+<%- include('partials/footer') %>

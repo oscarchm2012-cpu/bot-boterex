@@ -1,0 +1,46 @@
+<%- include('partials/header', { title: 'Kanały' }) %>
+
+<h1>Kanały głosowe</h1>
+
+<div class="card">
+  <% if (channels.length === 0) { %>
+    <p class="empty">
+      Brak zsynchronizowanych kanałów — uruchom bota (<code>npm start</code>), żeby wczytał listę
+      kanałów głosowych z serwera Discord.
+    </p>
+  <% } else { %>
+    <div class="channel-grid-head">
+      <span>Kanał</span>
+      <span>Zarabianie</span>
+      <span>Mnożnik</span>
+      <span></span>
+    </div>
+    <% channels.forEach((ch) => { %>
+      <form class="channel-row" method="POST" action="/channels/<%= ch.channel_id %>">
+        <span>
+          <%= ch.channel_name %><br />
+          <span class="muted"><%= ch.channel_id %></span>
+        </span>
+        <span class="checkbox-row">
+          <input type="hidden" name="channelName" value="<%= ch.channel_name %>" />
+          <input
+            type="checkbox"
+            id="earning-<%= ch.channel_id %>"
+            name="earningEnabled"
+            <%= ch.earning_enabled ? 'checked' : '' %>
+          />
+          <label for="earning-<%= ch.channel_id %>" style="margin:0">Włączone</label>
+        </span>
+        <input type="number" name="multiplier" value="<%= ch.multiplier %>" min="0" step="0.1" />
+        <button type="submit">Zapisz</button>
+      </form>
+    <% }) %>
+  <% } %>
+  <p class="muted" style="margin-top:16px">
+    Kanały bez zapisanej konfiguracji domyślnie mają zarabianie włączone z mnożnikiem ×1. Wyłączenie
+    "Zarabianie" na kanale sprawia, że nikt na nim nie zarabia pieniędzy (czas na kanale nadal się liczy).
+    Mnożnik mnoży to, co dana osoba normalnie zarabia (z poziomu kaczki i aktywnego owocu).
+  </p>
+</div>
+
+<%- include('partials/footer') %>

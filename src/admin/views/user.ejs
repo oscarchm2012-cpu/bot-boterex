@@ -1,0 +1,133 @@
+<%- include('partials/header', { title: user.username }) %>
+
+<p><a href="/">&larr; Wszyscy użytkownicy</a></p>
+<h1><%= user.username %></h1>
+<p class="muted">ID: <%= user.user_id %> • Pierwszy raz widziany: <%= user.first_seen %> • Ostatnia aktywność: <%= user.last_seen %></p>
+
+<div class="card">
+  <h2 style="margin-top:0">Statystyki</h2>
+  <form method="POST" action="/users/<%= user.user_id %>">
+    <div class="form-grid">
+      <div>
+        <label>Wiadomości</label>
+        <input type="number" name="messagesCount" value="<%= user.messages_count %>" min="0" />
+      </div>
+      <div>
+        <label>Czas na kanałach głosowych (sekundy) — obecnie <%= user.voiceFormatted %></label>
+        <input type="number" name="voiceSeconds" value="<%= user.voice_seconds %>" min="0" />
+      </div>
+      <div>
+        <label>Czas streamowania (sekundy)</label>
+        <input type="number" name="streamSeconds" value="<%= user.stream_seconds %>" min="0" />
+      </div>
+      <div>
+        <label>Pieniądze ($)</label>
+        <input type="number" name="money" value="<%= user.money %>" min="0" />
+      </div>
+    </div>
+    <div class="checkbox-row" style="margin-bottom:16px">
+      <input type="checkbox" id="starterPetClaimed" name="starterPetClaimed" <%= user.starter_pet_claimed ? 'checked' : '' %> />
+      <label for="starterPetClaimed" style="margin:0">Odebrał(a) startowego peta (/odbierzpeta)</label>
+    </div>
+    <button type="submit">Zapisz zmiany</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">Aktywny buff owocowy</h2>
+  <% if (activeFruit) { %>
+    <p><strong><%= activeFruit.name %></strong> — bonus <span class="pill">+<%= activeFruit.bonus %>x</span> — pozostało ok. <%= fruitRemainingMin %> min</p>
+    <form method="POST" action="/users/<%= user.user_id %>/buff/clear">
+      <button type="submit" class="danger">Wyczyść buff</button>
+    </form>
+  <% } else { %>
+    <p class="empty">Brak aktywnego buffa.</p>
+  <% } %>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">Ekwipunek</h2>
+  <% if (inventory.length === 0) { %>
+    <p class="empty">Ekwipunek jest pusty.</p>
+  <% } else { %>
+    <table>
+      <thead>
+        <tr><th>Przedmiot</th><th>Ilość</th><th></th></tr>
+      </thead>
+      <tbody>
+        <% inventory.forEach((item) => { %>
+          <tr>
+            <td><%= item.item_name %></td>
+            <td>
+              <form class="inline inventory-row" method="POST" action="/users/<%= user.user_id %>/inventory">
+                <input type="hidden" name="itemKey" value="<%= item.item_key %>" />
+                <input type="number" name="quantity" value="<%= item.quantity %>" min="0" />
+                <button type="submit" class="secondary">Zapisz</button>
+              </form>
+            </td>
+            <td>
+              <form class="inline" method="POST" action="/users/<%= user.user_id %>/inventory/<%= item.item_key %>/delete">
+                <button type="submit" class="danger">Usuń</button>
+              </form>
+            </td>
+          </tr>
+        <% }) %>
+      </tbody>
+    </table>
+  <% } %>
+
+  <h2>Dodaj przedmiot</h2>
+  <form class="inventory-row" method="POST" action="/users/<%= user.user_id %>/inventory">
+    <select name="itemKey" style="background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:9px 12px; color:#f5f6fa;">
+      <% fruits.forEach((fruit) => { %>
+        <option value="<%= fruit.key %>"><%= fruit.name %></option>
+      <% }) %>
+    </select>
+    <input type="number" name="quantity" value="1" min="1" />
+    <button type="submit">Dodaj / ustaw ilość</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">Zwierzaki</h2>
+  <% if (pets.length === 0) { %>
+    <p class="empty">Brak zwierzaków.</p>
+  <% } else { %>
+    <table>
+      <thead>
+        <tr><th>Nazwa</th><th>Etap</th><th>Odebrano</th><th></th></tr>
+      </thead>
+      <tbody>
+        <% pets.forEach((pet) => { %>
+          <tr>
+            <td><%= pet.pet_name %></td>
+            <td><span class="pill">Etap <%= pet.stage %></span></td>
+            <td class="muted"><%= pet.obtained_at %></td>
+            <td>
+              <form class="inline" method="POST" action="/users/<%= user.user_id %>/pets/<%= pet.id %>/delete">
+                <button type="submit" class="danger">Usuń</button>
+              </form>
+            </td>
+          </tr>
+        <% }) %>
+      </tbody>
+    </table>
+  <% } %>
+
+  <h2>Dodaj zwierzaka</h2>
+  <p class="muted" style="margin-top:-6px">
+    Wybierz jeden z 15 istniejących etapów ewolucji kaczki. Trafi do ekwipunku zwierząt i ustawi
+    <strong>minimalny gwarantowany etap</strong> widoczny na karcie /profil — jeśli poziom tej osoby
+    naturalnie da wyższy etap, nadal będzie rósł, ale nigdy nie spadnie poniżej przyznanego.
+  </p>
+  <form class="inventory-row" method="POST" action="/users/<%= user.user_id %>/pets">
+    <select name="petName" style="max-width:280px">
+      <% evolutionNames.forEach((name, i) => { %>
+        <option value="<%= name %>">Etap <%= i + 1 %> — <%= name %></option>
+      <% }) %>
+    </select>
+    <button type="submit">Dodaj zwierzaka</button>
+  </form>
+</div>
+
+<%- include('partials/footer') %>

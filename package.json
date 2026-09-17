@@ -1,0 +1,21 @@
+{
+  "name": "bot-boterex",
+  "version": "1.0.0",
+  "description": "Bot Discord liczący statystyki aktywności: wiadomości, czas na kanałach głosowych, czas streamowania",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "deploy": "node src/deploy-commands.js",
+    "admin": "node src/admin/server.js"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^1.0.9",
+    "discord.js": "^14.16.3",
+    "dotenv": "^16.4.5",
+    "ejs": "^6.0.1",
+    "express": "^5.2.1"
+  }
+}

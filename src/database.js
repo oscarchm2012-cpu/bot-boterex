@@ -1,0 +1,587 @@
+const { DatabaseSync } = require('node:sqlite');
+const fs = require('fs');
+const path = require('path');
+
+const dataDir = path.join(__dirname, '..', 'data');
+fs.mkdirSync(dataDir, { recursive: true });
+
+const db = new DatabaseSync(path.join(dataDir, 'stats.db'));
+db.exec('PRAGMA journal_mode = WAL');
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    user_id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    messages_count INTEGER NOT NULL DEFAULT 0,
+    voice_seconds INTEGER NOT NULL DEFAULT 0,
+    stream_seconds INTEGER NOT NULL DEFAULT 0,
+    first_seen TEXT NOT NULL DEFAULT (datetime('now')),
+    last_seen TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS voice_channel_time (
+    user_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    channel_name TEXT NOT NULL,
+    seconds INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, channel_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS pets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    pet_name TEXT NOT NULL,
+    pet_emoji TEXT NOT NULL DEFAULT '',
+    obtained_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_pets_user ON pets(user_id);
+
+  CREATE TABLE IF NOT EXISTS shop_state (
+    shop_date TEXT PRIMARY KEY,
+    fruits TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS inventory (
+    user_id TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    item_name TEXT NOT NULL,
+    quantity INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, item_key)
+  );
+
+  CREATE TABLE IF NOT EXISTS eaten_fruits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    item_name TEXT NOT NULL,
+    eaten_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_eaten_fruits_user ON eaten_fruits(user_id);
+
+  CREATE TABLE IF NOT EXISTS fruit_catalog (
+    key TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    price INTEGER NOT NULL,
+    duration_min INTEGER NOT NULL,
+    bonus REAL NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS channel_config (
+    channel_id TEXT PRIMARY KEY,
+    channel_name TEXT NOT NULL,
+    earning_enabled INTEGER NOT NULL DEFAULT 1,
+    multiplier REAL NOT NULL DEFAULT 1.0
+  );
+`);
+
+const DEFAULT_FRUITS = [
+  { key: 'malina', name: 'Malina', price: 150, durationMin: 10, bonus: 0.5 },
+  { key: 'truskawka', name: 'Truskawka', price: 340, durationMin: 15, bonus: 0.75 },
+  { key: 'wisnia', name: 'Wiśnie', price: 600, durationMin: 20, bonus: 1 },
+  { key: 'jablko', name: 'Jabłko', price: 940, durationMin: 25, bonus: 1.25 },
+  { key: 'gruszka', name: 'Gruszka', price: 1350, durationMin: 30, bonus: 1.5 },
+  { key: 'pomarancza', name: 'Pomarańcza', price: 1840, durationMin: 35, bonus: 1.75 },
+  { key: 'cytryna', name: 'Cytryna', price: 2400, durationMin: 40, bonus: 2 },
+  { key: 'winogrono', name: 'Winogrona', price: 3040, durationMin: 45, bonus: 2.25 },
+  { key: 'brzoskwinia', name: 'Brzoskwinia', price: 3750, durationMin: 50, bonus: 2.5 },
+  { key: 'arbuz', name: 'Arbuz', price: 4950, durationMin: 60, bonus: 2.75 },
+  { key: 'borowka', name: 'Borówki', price: 6750, durationMin: 75, bonus: 3 },
+  { key: 'ananas', name: 'Ananas', price: 9450, durationMin: 90, bonus: 3.5 },
+];
+
+if (db.prepare(`SELECT COUNT(*) AS cnt FROM fruit_catalog`).get().cnt === 0) {
+  const seedFruit = db.prepare(`
+    INSERT INTO fruit_catalog (key, name, price, duration_min, bonus, sort_order)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  DEFAULT_FRUITS.forEach((fruit, index) => {
+    seedFruit.run(fruit.key, fruit.name, fruit.price, fruit.durationMin, fruit.bonus, index);
+  });
+}
+
+const userColumns = db.prepare(`PRAGMA table_info(users)`).all();
+if (!userColumns.some((c) => c.name === 'money')) {
+  db.exec(`ALTER TABLE users ADD COLUMN money INTEGER NOT NULL DEFAULT 0`);
+}
+if (!userColumns.some((c) => c.name === 'starter_pet_claimed')) {
+  db.exec(`ALTER TABLE users ADD COLUMN starter_pet_claimed INTEGER NOT NULL DEFAULT 0`);
+}
+if (!userColumns.some((c) => c.name === 'active_fruit_key')) {
+  db.exec(`
+    ALTER TABLE users ADD COLUMN active_fruit_key TEXT;
+    ALTER TABLE users ADD COLUMN active_fruit_name TEXT;
+    ALTER TABLE users ADD COLUMN active_fruit_bonus REAL;
+    ALTER TABLE users ADD COLUMN active_fruit_expires_at INTEGER;
+  `);
+}
+
+const petColumns = db.prepare(`PRAGMA table_info(pets)`).all();
+if (!petColumns.some((c) => c.name === 'stage')) {
+  db.exec(`ALTER TABLE pets ADD COLUMN stage INTEGER NOT NULL DEFAULT 1`);
+}
+
+// shop_state kiedyś trzymał tylko jeden ("dzisiejszy") wiersz z kolumną id o CHECK(id=1) -
+// migrujemy tę jedną datę do nowego schematu (jeden wiersz na dowolną datę), żeby dało się
+// konfigurować sklep na kilka dni do przodu.
+const shopStateColumns = db.prepare(`PRAGMA table_info(shop_state)`).all();
+if (shopStateColumns.some((c) => c.name === 'id')) {
+  db.exec(`ALTER TABLE shop_state RENAME TO shop_state_old`);
+  db.exec(`CREATE TABLE shop_state (shop_date TEXT PRIMARY KEY, fruits TEXT NOT NULL)`);
+  const oldRows = db.prepare(`SELECT shop_date, fruits FROM shop_state_old`).all();
+  const insertMigrated = db.prepare(`INSERT OR REPLACE INTO shop_state (shop_date, fruits) VALUES (?, ?)`);
+  for (const row of oldRows) {
+    insertMigrated.run(row.shop_date, row.fruits);
+  }
+  db.exec(`DROP TABLE shop_state_old`);
+}
+
+const upsertUser = db.prepare(`
+  INSERT INTO users (user_id, username) VALUES (?, ?)
+  ON CONFLICT(user_id) DO UPDATE SET username = excluded.username, last_seen = datetime('now')
+`);
+
+const bumpMessages = db.prepare(`
+  UPDATE users SET messages_count = messages_count + 1, last_seen = datetime('now') WHERE user_id = ?
+`);
+
+const bumpVoiceSeconds = db.prepare(`
+  UPDATE users SET voice_seconds = voice_seconds + ?, last_seen = datetime('now') WHERE user_id = ?
+`);
+
+const bumpStreamSeconds = db.prepare(`
+  UPDATE users SET stream_seconds = stream_seconds + ?, last_seen = datetime('now') WHERE user_id = ?
+`);
+
+const bumpMoney = db.prepare(`
+  UPDATE users SET money = money + ?, last_seen = datetime('now') WHERE user_id = ?
+`);
+
+const spendMoneyStmt = db.prepare(`
+  UPDATE users SET money = money - ?, last_seen = datetime('now') WHERE user_id = ? AND money >= ?
+`);
+
+const upsertVoiceChannelTime = db.prepare(`
+  INSERT INTO voice_channel_time (user_id, channel_id, channel_name, seconds) VALUES (?, ?, ?, ?)
+  ON CONFLICT(user_id, channel_id) DO UPDATE SET
+    seconds = seconds + excluded.seconds,
+    channel_name = excluded.channel_name
+`);
+
+const selectUser = db.prepare(`SELECT * FROM users WHERE user_id = ?`);
+const selectAllUsers = db.prepare(`SELECT * FROM users ORDER BY last_seen DESC`);
+const selectUserCount = db.prepare(`SELECT COUNT(*) AS cnt FROM users`);
+
+const updateUserStatsStmt = db.prepare(`
+  UPDATE users SET
+    messages_count = ?,
+    voice_seconds = ?,
+    stream_seconds = ?,
+    money = ?,
+    starter_pet_claimed = ?,
+    last_seen = datetime('now')
+  WHERE user_id = ?
+`);
+const clearActiveFruitBuffStmt = db.prepare(`
+  UPDATE users SET
+    active_fruit_key = NULL,
+    active_fruit_name = NULL,
+    active_fruit_bonus = NULL,
+    active_fruit_expires_at = NULL
+  WHERE user_id = ?
+`);
+const deleteInventoryItemStmt = db.prepare(`
+  DELETE FROM inventory WHERE user_id = ? AND item_key = ?
+`);
+const setInventoryQuantityStmt = db.prepare(`
+  INSERT INTO inventory (user_id, item_key, item_name, quantity) VALUES (?, ?, ?, ?)
+  ON CONFLICT(user_id, item_key) DO UPDATE SET
+    quantity = excluded.quantity,
+    item_name = excluded.item_name,
+    updated_at = datetime('now')
+`);
+const deletePetStmt = db.prepare(`DELETE FROM pets WHERE id = ? AND user_id = ?`);
+
+const markStarterPetClaimed = db.prepare(`
+  UPDATE users SET starter_pet_claimed = 1, last_seen = datetime('now') WHERE user_id = ?
+`);
+const insertPet = db.prepare(`
+  INSERT INTO pets (user_id, pet_name, pet_emoji, stage) VALUES (?, ?, ?, ?)
+`);
+const selectLatestPet = db.prepare(`
+  SELECT * FROM pets WHERE user_id = ? ORDER BY obtained_at DESC, id DESC LIMIT 1
+`);
+const selectPets = db.prepare(`
+  SELECT * FROM pets WHERE user_id = ? ORDER BY obtained_at DESC, id DESC
+`);
+const selectHighestPetStage = db.prepare(`
+  SELECT MAX(stage) AS maxStage FROM pets WHERE user_id = ?
+`);
+
+const selectShopState = db.prepare(`SELECT * FROM shop_state WHERE shop_date = ?`);
+const upsertShopState = db.prepare(`
+  INSERT INTO shop_state (shop_date, fruits) VALUES (?, ?)
+  ON CONFLICT(shop_date) DO UPDATE SET fruits = excluded.fruits
+`);
+
+const upsertInventoryItem = db.prepare(`
+  INSERT INTO inventory (user_id, item_key, item_name, quantity) VALUES (?, ?, ?, ?)
+  ON CONFLICT(user_id, item_key) DO UPDATE SET
+    quantity = quantity + excluded.quantity,
+    item_name = excluded.item_name,
+    updated_at = datetime('now')
+`);
+const selectInventory = db.prepare(`
+  SELECT * FROM inventory WHERE user_id = ? AND quantity > 0 ORDER BY item_name ASC
+`);
+const consumeInventoryItemStmt = db.prepare(`
+  UPDATE inventory SET quantity = quantity - ?, updated_at = datetime('now')
+  WHERE user_id = ? AND item_key = ? AND quantity >= ?
+`);
+
+const insertEatenFruit = db.prepare(`
+  INSERT INTO eaten_fruits (user_id, item_key, item_name) VALUES (?, ?, ?)
+`);
+const selectLatestEatenFruit = db.prepare(`
+  SELECT * FROM eaten_fruits WHERE user_id = ? ORDER BY eaten_at DESC, id DESC LIMIT 1
+`);
+
+const activateFruitBuffStmt = db.prepare(`
+  UPDATE users SET
+    active_fruit_key = ?,
+    active_fruit_name = ?,
+    active_fruit_bonus = ?,
+    active_fruit_expires_at = ?
+  WHERE user_id = ?
+`);
+const selectActiveFruitBuff = db.prepare(`
+  SELECT
+    active_fruit_key AS key,
+    active_fruit_name AS name,
+    active_fruit_bonus AS bonus,
+    active_fruit_expires_at AS expiresAt
+  FROM users
+  WHERE user_id = ? AND active_fruit_key IS NOT NULL AND active_fruit_expires_at > ?
+`);
+
+const selectFruitCatalog = db.prepare(`
+  SELECT key, name, price, duration_min AS durationMin, bonus
+  FROM fruit_catalog
+  ORDER BY sort_order ASC
+`);
+const selectFruit = db.prepare(`
+  SELECT key, name, price, duration_min AS durationMin, bonus
+  FROM fruit_catalog WHERE key = ?
+`);
+const updateFruitStmt = db.prepare(`
+  UPDATE fruit_catalog SET name = ?, price = ?, duration_min = ?, bonus = ? WHERE key = ?
+`);
+
+const selectChannelConfig = db.prepare(`SELECT * FROM channel_config WHERE channel_id = ?`);
+const selectAllChannelConfigs = db.prepare(`SELECT * FROM channel_config ORDER BY channel_name ASC`);
+// Wywoływane przez bota przy synchronizacji z Discordem - dogrywa nazwę, ale NIE nadpisuje
+// ustawień zarabiania/mnożnika, jeśli admin już je skonfigurował.
+const syncChannelStmt = db.prepare(`
+  INSERT INTO channel_config (channel_id, channel_name, earning_enabled, multiplier)
+  VALUES (?, ?, 1, 1.0)
+  ON CONFLICT(channel_id) DO UPDATE SET channel_name = excluded.channel_name
+`);
+const setChannelConfigStmt = db.prepare(`
+  INSERT INTO channel_config (channel_id, channel_name, earning_enabled, multiplier)
+  VALUES (?, ?, ?, ?)
+  ON CONFLICT(channel_id) DO UPDATE SET
+    channel_name = excluded.channel_name,
+    earning_enabled = excluded.earning_enabled,
+    multiplier = excluded.multiplier
+`);
+const deleteChannelConfigStmt = db.prepare(`DELETE FROM channel_config WHERE channel_id = ?`);
+
+const RANKABLE_COLUMNS = new Set(['messages_count', 'voice_seconds', 'stream_seconds']);
+const topUsersQueries = Object.fromEntries(
+  [...RANKABLE_COLUMNS].map((column) => [
+    column,
+    db.prepare(`SELECT * FROM users ORDER BY ${column} DESC, username ASC LIMIT ? OFFSET ?`),
+  ]),
+);
+
+// Owija kilka zapisów w jedną transakcję SQLite - albo wszystkie się powiodą, albo żaden
+// (np. odjęcie salda razem z dodaniem przedmiotu do ekwipunku przy zakupie).
+function withTransaction(fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function ensureUser(userId, username) {
+  upsertUser.run(userId, username);
+}
+
+function addMessage(userId, username) {
+  ensureUser(userId, username);
+  bumpMessages.run(userId);
+}
+
+function addVoiceTime(userId, username, channelId, channelName, seconds) {
+  if (seconds <= 0) return;
+  ensureUser(userId, username);
+  bumpVoiceSeconds.run(seconds, userId);
+  upsertVoiceChannelTime.run(userId, channelId, channelName, seconds);
+}
+
+function addStreamTime(userId, username, seconds) {
+  if (seconds <= 0) return;
+  ensureUser(userId, username);
+  bumpStreamSeconds.run(seconds, userId);
+}
+
+function addMoney(userId, username, seconds) {
+  if (seconds <= 0) return;
+  ensureUser(userId, username);
+  bumpMoney.run(seconds, userId);
+}
+
+function getUserStats(userId) {
+  return selectUser.get(userId);
+}
+
+function getAllUsers() {
+  return selectAllUsers.all();
+}
+
+// Panel administratora: nadpisanie surowych statystyk użytkownika (bez zmiany last_seen logiki gry).
+function updateUserStats(userId, { messagesCount, voiceSeconds, streamSeconds, money, starterPetClaimed }) {
+  updateUserStatsStmt.run(
+    messagesCount,
+    voiceSeconds,
+    streamSeconds,
+    money,
+    starterPetClaimed ? 1 : 0,
+    userId,
+  );
+}
+
+function clearActiveFruitBuff(userId) {
+  clearActiveFruitBuffStmt.run(userId);
+}
+
+function deleteInventoryItem(userId, itemKey) {
+  deleteInventoryItemStmt.run(userId, itemKey);
+}
+
+function setInventoryQuantity(userId, itemKey, itemName, quantity) {
+  if (quantity <= 0) {
+    deleteInventoryItemStmt.run(userId, itemKey);
+    return;
+  }
+  setInventoryQuantityStmt.run(userId, itemKey, itemName, quantity);
+}
+
+function deletePet(userId, petId) {
+  deletePetStmt.run(petId, userId);
+}
+
+function spendMoney(userId, amount) {
+  // Ujemna/zerowa kwota nie może "zarabiać" pieniędzy przez WHERE money >= amount
+  // (dla ujemnego amount ten warunek jest prawie zawsze prawdziwy, a odjęcie ujemnej
+  // kwoty realnie DODAJE pieniądze).
+  if (!(amount > 0)) return false;
+  const result = spendMoneyStmt.run(amount, userId, amount);
+  return result.changes > 0;
+}
+
+function addInventoryItem(userId, username, itemKey, itemName, quantity) {
+  if (quantity <= 0) return;
+  ensureUser(userId, username);
+  upsertInventoryItem.run(userId, itemKey, itemName, quantity);
+}
+
+function getInventory(userId) {
+  return selectInventory.all(userId);
+}
+
+function consumeInventoryItem(userId, itemKey, quantity = 1) {
+  const result = consumeInventoryItemStmt.run(quantity, userId, itemKey, quantity);
+  return result.changes > 0;
+}
+
+function recordEatenFruit(userId, itemKey, itemName) {
+  insertEatenFruit.run(userId, itemKey, itemName);
+}
+
+function getLatestEatenFruit(userId) {
+  return selectLatestEatenFruit.get(userId);
+}
+
+// Odjęcie salda i dodanie przedmiotu do ekwipunku w jednej transakcji - albo obie
+// operacje się powiodą, albo żadna (bez ryzyka "zapłacił, ale nie dostał przedmiotu").
+function buyShopItem(userId, username, itemKey, itemName, price) {
+  // Ujemna/zerowa cena nie może "zarabiać" pieniędzy zamiast je kosztować.
+  if (!(price > 0)) return false;
+
+  return withTransaction(() => {
+    const paid = spendMoneyStmt.run(price, userId, price);
+    if (paid.changes === 0) return false;
+    ensureUser(userId, username);
+    upsertInventoryItem.run(userId, itemKey, itemName, 1);
+    return true;
+  });
+}
+
+// Zdjęcie owocu z ekwipunku, zapis do historii i aktywacja buffa (mnożnik na czas) w jednej transakcji.
+// Zjedzenie kolejnego owocu w trakcie trwania buffa nadpisuje poprzedni (nie sumują się).
+function eatFruit(userId, itemKey, itemName, bonus, durationMin, quantity = 1) {
+  return withTransaction(() => {
+    const consumed = consumeInventoryItemStmt.run(quantity, userId, itemKey, quantity);
+    if (consumed.changes === 0) return false;
+    insertEatenFruit.run(userId, itemKey, itemName);
+    const expiresAt = Date.now() + durationMin * 60_000;
+    activateFruitBuffStmt.run(itemKey, itemName, bonus, expiresAt, userId);
+    return true;
+  });
+}
+
+function getActiveFruitBuff(userId) {
+  return selectActiveFruitBuff.get(userId, Date.now()) ?? null;
+}
+
+function hasClaimedStarterPet(userId) {
+  const stats = selectUser.get(userId);
+  return Boolean(stats?.starter_pet_claimed);
+}
+
+// Oznaczenie startowego peta jako odebranego i dodanie go do ekwipunku zwierząt
+// w jednej transakcji. `stage` to gwarantowany minimalny etap ewolucji tego peta
+// (np. ręczny grant z panelu admina) - /profil bierze wyższy z: poziomu i tego etapu.
+function claimStarterPet(userId, username, petName, petEmoji, stage = 1) {
+  withTransaction(() => {
+    ensureUser(userId, username);
+    markStarterPetClaimed.run(userId);
+    insertPet.run(userId, petName, petEmoji, stage);
+  });
+}
+
+function getLatestPet(userId) {
+  return selectLatestPet.get(userId);
+}
+
+function getPets(userId) {
+  return selectPets.all(userId);
+}
+
+function getHighestPetStage(userId) {
+  return selectHighestPetStage.get(userId)?.maxStage ?? 0;
+}
+
+function getShopState(shopDate) {
+  return selectShopState.get(shopDate);
+}
+
+function setShopState(shopDate, fruitKeys) {
+  upsertShopState.run(shopDate, JSON.stringify(fruitKeys));
+}
+
+function getFruitCatalog() {
+  return selectFruitCatalog.all();
+}
+
+function getFruit(key) {
+  return selectFruit.get(key);
+}
+
+function updateFruit(key, name, price, durationMin, bonus) {
+  // Zabezpieczenie na poziomie bazy - niezależnie od tego, skąd przyszło żądanie (panel,
+  // bezpośrednie POST), cena/czas/bonus nie mogą wylądować jako ujemne albo zerowe wartości,
+  // które dałyby się wykorzystać przy zakupie (np. ujemna cena = zarabianie na "zakupie").
+  const safePrice = Math.max(0, Math.round(Number(price) || 0));
+  const safeDurationMin = Math.max(1, Math.round(Number(durationMin) || 1));
+  const safeBonus = Math.max(0, Number(bonus) || 0);
+  updateFruitStmt.run(name, safePrice, safeDurationMin, safeBonus, key);
+}
+
+const DEFAULT_CHANNEL_CONFIG = { earning_enabled: 1, multiplier: 1 };
+
+// Zwraca zapisaną konfigurację kanału albo domyślną (zarabianie włączone, mnożnik x1),
+// jeśli admin nigdy go nie dotknął w panelu.
+function getChannelConfig(channelId) {
+  return selectChannelConfig.get(channelId) ?? { channel_id: channelId, ...DEFAULT_CHANNEL_CONFIG };
+}
+
+function getAllChannelConfigs() {
+  return selectAllChannelConfigs.all();
+}
+
+// Wywoływane przez bota, żeby dograć nazwę kanału - nie rusza ustawień admina.
+function syncChannel(channelId, channelName) {
+  syncChannelStmt.run(channelId, channelName);
+}
+
+// Wywoływane z panelu administratora - zapisuje konkretne ustawienia kanału.
+function setChannelConfig(channelId, channelName, earningEnabled, multiplier) {
+  setChannelConfigStmt.run(channelId, channelName, earningEnabled ? 1 : 0, multiplier);
+}
+
+function deleteChannelConfig(channelId) {
+  deleteChannelConfigStmt.run(channelId);
+}
+
+function countUsers() {
+  return selectUserCount.get().cnt;
+}
+
+function getTopUsers(column, limit, offset) {
+  if (!RANKABLE_COLUMNS.has(column)) {
+    throw new Error(`Nieprawidłowa kolumna rankingu: ${column}`);
+  }
+  return topUsersQueries[column].all(limit, offset);
+}
+
+module.exports = {
+  db,
+  ensureUser,
+  addMessage,
+  addVoiceTime,
+  addStreamTime,
+  addMoney,
+  getUserStats,
+  countUsers,
+  getTopUsers,
+  hasClaimedStarterPet,
+  claimStarterPet,
+  getLatestPet,
+  getPets,
+  getHighestPetStage,
+  getShopState,
+  setShopState,
+  spendMoney,
+  addInventoryItem,
+  getInventory,
+  consumeInventoryItem,
+  recordEatenFruit,
+  getLatestEatenFruit,
+  buyShopItem,
+  eatFruit,
+  getActiveFruitBuff,
+  getAllUsers,
+  updateUserStats,
+  clearActiveFruitBuff,
+  deleteInventoryItem,
+  setInventoryQuantity,
+  deletePet,
+  getFruitCatalog,
+  getFruit,
+  updateFruit,
+  getChannelConfig,
+  getAllChannelConfigs,
+  syncChannel,
+  setChannelConfig,
+  deleteChannelConfig,
+};

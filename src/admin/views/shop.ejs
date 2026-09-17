@@ -1,0 +1,76 @@
+<%- include('partials/header', { title: 'Sklep' }) %>
+
+<h1>Sklep</h1>
+
+<div class="card">
+  <h2 style="margin-top:0">Oferta na najbliższe dni</h2>
+  <p class="muted" style="margin-top:-6px">
+    Możesz z góry zaplanować, co będzie w sklepie w kolejnych dniach. Dzień bez ustawionej oferty
+    wylosuje się automatycznie, gdy nadejdzie.
+  </p>
+
+  <% days.forEach((day) => { %>
+    <div class="shop-day">
+      <div class="shop-day-label">
+        <span class="pill"><%= day.label %></span>
+        <% if (day.label !== day.date) { %><span class="muted"><%= day.date %></span><% } %>
+        <% if (!day.fruits) { %><span class="muted">(nieustawiona — wylosuje się sama)</span><% } %>
+      </div>
+
+      <form method="POST" action="/shop/day/<%= day.date %>">
+        <div class="slot-grid">
+          <% slots.forEach((slot, i) => { %>
+            <div>
+              <label><%= slot.label %></label>
+              <select name="<%= slot.value %>">
+                <option value="">— wybierz —</option>
+                <% fruits.forEach((fruit) => { %>
+                  <option
+                    value="<%= fruit.key %>"
+                    <%= day.fruits && day.fruits[i] && day.fruits[i].key === fruit.key ? 'selected' : '' %>
+                  >
+                    <%= fruit.name %> (<%= fruit.price %>$)
+                  </option>
+                <% }) %>
+              </select>
+            </div>
+          <% }) %>
+        </div>
+        <button type="submit">Zapisz ofertę na ten dzień</button>
+      </form>
+
+      <form method="POST" action="/shop/day/<%= day.date %>/reroll" class="inline">
+        <button type="submit" class="secondary">Wylosuj ponownie</button>
+      </form>
+    </div>
+  <% }) %>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">Katalog owoców</h2>
+  <div class="fruit-grid-head">
+    <span>Klucz</span>
+    <span>Nazwa</span>
+    <span>Cena ($)</span>
+    <span>Czas (min)</span>
+    <span>Bonus (x)</span>
+    <span></span>
+  </div>
+  <% fruits.forEach((fruit) => { %>
+    <form class="fruit-row" method="POST" action="/shop/fruits/<%= fruit.key %>">
+      <span class="muted"><%= fruit.key %></span>
+      <input type="text" name="name" value="<%= fruit.name %>" />
+      <input type="number" name="price" value="<%= fruit.price %>" min="0" />
+      <input type="number" name="durationMin" value="<%= fruit.durationMin %>" min="1" />
+      <input type="number" name="bonus" value="<%= fruit.bonus %>" min="0" step="0.05" />
+      <button type="submit">Zapisz</button>
+    </form>
+  <% }) %>
+  <p class="muted" style="margin-top:16px">
+    Uwaga: nazwy widoczne w liście wyboru komendy <code>/zjedzowoc</code> na Discordzie odświeżą się dopiero
+    po ponownym zarejestrowaniu komend bota (<code>npm run deploy</code>) i restarcie bota. Ceny, czas trwania
+    i bonusy działają od razu, bez restartu.
+  </p>
+</div>
+
+<%- include('partials/footer') %>

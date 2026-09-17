@@ -1,0 +1,292 @@
+:root {
+  --accent: #6c8cff;
+  --accent-soft: rgba(108, 140, 255, 0.16);
+  --bg-top: #171923;
+  --bg-bottom: #0e0f16;
+  --panel: rgba(255, 255, 255, 0.04);
+  --panel-border: rgba(255, 255, 255, 0.08);
+  --text-main: #f5f6fa;
+  --text-muted: #8a8fa3;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+  background: linear-gradient(160deg, var(--bg-top), var(--bg-bottom));
+  color: var(--text-main);
+  min-height: 100vh;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 18px 32px;
+  border-bottom: 1px solid var(--panel-border);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.topbar .brand {
+  font-weight: 700;
+  font-size: 18px;
+  color: var(--text-main);
+}
+
+.topbar nav a {
+  color: var(--text-muted);
+  font-weight: 600;
+  margin-right: 16px;
+}
+.topbar nav a:hover {
+  color: var(--text-main);
+  text-decoration: none;
+}
+
+.container {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 32px;
+}
+
+h1 {
+  font-size: 28px;
+  margin: 0 0 24px;
+}
+
+h2 {
+  font-size: 18px;
+  color: var(--text-main);
+  margin: 32px 0 12px;
+}
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 16px;
+  padding: 20px 24px;
+  margin-bottom: 20px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th, td {
+  text-align: left;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--panel-border);
+  font-size: 14px;
+}
+
+th {
+  color: var(--text-muted);
+  font-weight: 600;
+  text-transform: uppercase;
+  font-size: 12px;
+  letter-spacing: 0.03em;
+}
+
+tr:last-child td {
+  border-bottom: none;
+}
+
+.pill {
+  display: inline-block;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: 999px;
+  padding: 3px 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+form.inline {
+  display: inline;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+label {
+  display: block;
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+select,
+input[type="text"],
+input[type="number"] {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  padding: 9px 12px;
+  color: var(--text-main);
+  font-size: 14px;
+}
+select:focus,
+input[type="text"]:focus,
+input[type="number"]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* Rozwijana lista opcji <select> renderowana jest przez system operacyjny/przeglądarkę,
+   nie przez naszą (przezroczystą) stylizację zamkniętego pola - bez jawnego, KRYJĄCEGO
+   tła i koloru tekstu na <select>/<option> wychodzi biała lista z ledwo widocznym tekstem. */
+select {
+  background-color: #1b1e2b;
+}
+select option {
+  background-color: #1b1e2b;
+  color: var(--text-main);
+  padding: 6px;
+}
+
+.slot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.shop-day {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--panel-border);
+}
+.shop-day:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+.shop-day-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.checkbox-row input {
+  width: 16px;
+  height: 16px;
+}
+
+button, .btn {
+  background: var(--accent);
+  color: #0e0f16;
+  border: none;
+  border-radius: 8px;
+  padding: 9px 18px;
+  font-weight: 700;
+  font-size: 14px;
+  cursor: pointer;
+  display: inline-block;
+}
+button:hover, .btn:hover {
+  filter: brightness(1.08);
+  text-decoration: none;
+}
+
+.search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.search-row select {
+  width: auto;
+}
+
+button.secondary, .btn.secondary {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-main);
+}
+
+button.danger {
+  background: rgba(240, 90, 90, 0.16);
+  color: #ff8a8a;
+}
+button.danger:hover {
+  background: rgba(240, 90, 90, 0.28);
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+.empty {
+  color: var(--text-muted);
+  font-style: italic;
+  padding: 8px 0;
+}
+
+.inventory-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.inventory-row input[type="number"] {
+  width: 80px;
+}
+
+.fruit-grid-head,
+.fruit-row {
+  display: grid;
+  grid-template-columns: 110px 1fr 100px 100px 90px auto;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--panel-border);
+}
+.fruit-grid-head {
+  color: var(--text-muted);
+  font-weight: 600;
+  text-transform: uppercase;
+  font-size: 12px;
+  letter-spacing: 0.03em;
+}
+.fruit-row:last-child {
+  border-bottom: none;
+}
+
+.channel-grid-head,
+.channel-row {
+  display: grid;
+  grid-template-columns: 1fr 140px 110px auto;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--panel-border);
+}
+.channel-grid-head {
+  color: var(--text-muted);
+  font-weight: 600;
+  text-transform: uppercase;
+  font-size: 12px;
+  letter-spacing: 0.03em;
+}
+.channel-row:last-child {
+  border-bottom: none;
+}
