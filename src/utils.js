@@ -74,20 +74,20 @@ function getEvolutionName(stage) {
 // darmowy (start po /odbierzpeta, bez wpisu tutaj) - pet już nie ewoluuje automatycznie z
 // poziomem, trzeba świadomie kupić każdy kolejny etap, mając zarówno wymagany poziom, jak i pieniądze.
 const PET_UPGRADE_REQUIREMENTS = {
-  2: { level: 11, price: 100 },
-  3: { level: 21, price: 200 },
-  4: { level: 31, price: 350 },
-  5: { level: 41, price: 550 },
-  6: { level: 51, price: 800 },
-  7: { level: 61, price: 1100 },
-  8: { level: 71, price: 1450 },
-  9: { level: 81, price: 1850 },
-  10: { level: 91, price: 2300 },
-  11: { level: 101, price: 2800 },
-  12: { level: 111, price: 3350 },
-  13: { level: 121, price: 3950 },
-  14: { level: 131, price: 4600 },
-  15: { level: 141, price: 5300 },
+  2: { level: 11, price: 1000 },
+  3: { level: 21, price: 2000 },
+  4: { level: 31, price: 3500 },
+  5: { level: 41, price: 5500 },
+  6: { level: 51, price: 8000 },
+  7: { level: 61, price: 11000 },
+  8: { level: 71, price: 14500 },
+  9: { level: 81, price: 18500 },
+  10: { level: 91, price: 23000 },
+  11: { level: 101, price: 28000 },
+  12: { level: 111, price: 33500 },
+  13: { level: 121, price: 39500 },
+  14: { level: 131, price: 46000 },
+  15: { level: 141, price: 53000 },
 };
 
 module.exports = {
