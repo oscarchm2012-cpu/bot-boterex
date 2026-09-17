@@ -40,6 +40,10 @@ const fruitExpiryTimers = new Map();
 // Odświeżana dopiero PO rozliczeniu okna do stanu na jego koniec.
 const channelSnapshot = new Map();
 
+// Bazowa stawka zarobków to 1$ za tyle milisekund - mnożnik (etap ewolucji + bonus z owocu +
+// mnożnik kanału) mnoży się przez tę jednostkę, nie przez sekundę.
+const MS_PER_EARNING_UNIT = 60_000;
+
 function elapsedSeconds(startedAtMs) {
   return Math.floor((Date.now() - startedAtMs) / 1000);
 }
@@ -161,7 +165,7 @@ function rawEarningAmount(userId, fromMs, toMs) {
     }
 
     const bonusOverride = fruitInfo && fruitInfo.expiresAtMs > segFrom ? fruitInfo.bonus : undefined;
-    total += ((segTo - segFrom) / 1000) * currentMoneyMultiplier(userId, bonusOverride, currentChannelConfig);
+    total += ((segTo - segFrom) / MS_PER_EARNING_UNIT) * currentMoneyMultiplier(userId, bonusOverride, currentChannelConfig);
   }
   return total;
 }

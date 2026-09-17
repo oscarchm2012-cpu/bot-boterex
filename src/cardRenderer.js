@@ -692,12 +692,12 @@ async function drawPetBlock(ctx, { x, y, w, h, label, value, hasPet, evolutionSt
   ctx.textAlign = 'center';
   ctx.fillStyle = TEXT_MAIN;
   ctx.font = `bold 22px ${FONT}`;
-  ctx.fillText(value, x + w / 2, y + h - 38);
+  ctx.fillText(value, x + w / 2, y + h - 44);
 
   if (bonusText) {
     ctx.fillStyle = ACCENT;
-    ctx.font = `600 16px ${FONT}`;
-    ctx.fillText(bonusText, x + w / 2, y + h - 16);
+    ctx.font = `700 21px ${FONT}`;
+    ctx.fillText(bonusText, x + w / 2, y + h - 14);
   }
   ctx.textAlign = 'left';
 }

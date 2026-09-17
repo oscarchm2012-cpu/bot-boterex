@@ -118,18 +118,18 @@ withTransaction(() => {
   `);
 
   const DEFAULT_FRUITS = [
-    { key: 'malina', name: 'Malina', price: 150, durationMin: 10, bonus: 0.5 },
-    { key: 'truskawka', name: 'Truskawka', price: 340, durationMin: 15, bonus: 0.75 },
-    { key: 'wisnia', name: 'Wiśnie', price: 600, durationMin: 20, bonus: 1 },
-    { key: 'jablko', name: 'Jabłko', price: 940, durationMin: 25, bonus: 1.25 },
-    { key: 'gruszka', name: 'Gruszka', price: 1350, durationMin: 30, bonus: 1.5 },
-    { key: 'pomarancza', name: 'Pomarańcza', price: 1840, durationMin: 35, bonus: 1.75 },
-    { key: 'cytryna', name: 'Cytryna', price: 2400, durationMin: 40, bonus: 2 },
-    { key: 'winogrono', name: 'Winogrona', price: 3040, durationMin: 45, bonus: 2.25 },
-    { key: 'brzoskwinia', name: 'Brzoskwinia', price: 3750, durationMin: 50, bonus: 2.5 },
-    { key: 'arbuz', name: 'Arbuz', price: 4950, durationMin: 60, bonus: 2.75 },
-    { key: 'borowka', name: 'Borówki', price: 6750, durationMin: 75, bonus: 3 },
-    { key: 'ananas', name: 'Ananas', price: 9450, durationMin: 90, bonus: 3.5 },
+    { key: 'malina', name: 'Malina', price: 4, durationMin: 10, bonus: 0.5 },
+    { key: 'truskawka', name: 'Truskawka', price: 8, durationMin: 15, bonus: 0.75 },
+    { key: 'wisnia', name: 'Wiśnie', price: 13, durationMin: 20, bonus: 1 },
+    { key: 'jablko', name: 'Jabłko', price: 20, durationMin: 25, bonus: 1.25 },
+    { key: 'gruszka', name: 'Gruszka', price: 29, durationMin: 30, bonus: 1.5 },
+    { key: 'pomarancza', name: 'Pomarańcza', price: 39, durationMin: 35, bonus: 1.75 },
+    { key: 'cytryna', name: 'Cytryna', price: 50, durationMin: 40, bonus: 2 },
+    { key: 'winogrono', name: 'Winogrona', price: 64, durationMin: 45, bonus: 2.25 },
+    { key: 'brzoskwinia', name: 'Brzoskwinia', price: 79, durationMin: 50, bonus: 2.5 },
+    { key: 'arbuz', name: 'Arbuz', price: 104, durationMin: 60, bonus: 2.75 },
+    { key: 'borowka', name: 'Borówki', price: 141, durationMin: 75, bonus: 3 },
+    { key: 'ananas', name: 'Ananas', price: 198, durationMin: 90, bonus: 3.5 },
   ];
 
   if (db.prepare(`SELECT COUNT(*) AS cnt FROM fruit_catalog`).get().cnt === 0) {

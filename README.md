@@ -2,7 +2,7 @@
 
 Bot Discord dla jednego serwera, który liczy aktywność i zamienia ją w prostą ekonomię:
 - wiadomości, czas na kanałach głosowych, czas streamowania,
-- zarobki (1$/s na VC, zależne od poziomu, wyciszenia i konfiguracji kanału),
+- zarobki (1$/min na VC, zależne od poziomu, wyciszenia i konfiguracji kanału),
 - system poziomów i ewolucji "kaczki" (15 etapów, oparty o czas na VC),
 - sklep z owocami (codziennie losowana oferta, konfigurowalna z wyprzedzeniem) dającymi czasowy bonus do zarobków,
 - ekwipunek i zwierzaki.
@@ -58,7 +58,7 @@ kompilacji natywnej), którą można edytować przez dołączony panel administr
 
 ## Jak liczą się zarobki
 
-Na kanale głosowym (nie wyciszonym) nalicza się `1$ × mnożnik` za sekundę, gdzie mnożnik to suma:
+Na kanale głosowym (nie wyciszonym) nalicza się `1$ × mnożnik` za minutę, gdzie mnożnik to suma:
 - **etapu ewolucji kaczki** (rośnie z poziomem, +0.5x co etap; poziom liczy się wyłącznie z czasu na VC),
 - **aktywnego bonusu z owocu** (czasowy, po użyciu `/zjedzowoc`),
 
