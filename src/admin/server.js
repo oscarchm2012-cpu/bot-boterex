@@ -162,7 +162,7 @@ app.post('/users/:id/pets', (req, res) => {
   if (stageIndex !== -1) {
     const user = repo.getUserStats(req.params.id);
     const stage = stageIndex + 1;
-    repo.claimStarterPet(req.params.id, user?.username ?? req.params.id, petName, PET_EMOJI, stage);
+    repo.claimStarterPet(req.params.id, user?.username ?? req.params.id, petName, PET_EMOJI, stage, true);
   }
   res.redirect(`/users/${req.params.id}`);
 });
@@ -226,6 +226,16 @@ app.post('/channels/:id', (req, res) => {
   // sanitizuje (NaN/±Infinity/ujemne) na poziomie bazy.
   repo.setChannelConfig(req.params.id, channelName, earningEnabled === 'on', multiplier);
   res.redirect('/channels');
+});
+
+const LOGS_PAGE_SIZE = 50;
+
+app.get('/logs', (req, res) => {
+  const total = repo.countLogEvents();
+  const maxPage = Math.max(0, Math.ceil(total / LOGS_PAGE_SIZE) - 1);
+  const page = Math.min(Math.max(Number.parseInt(req.query.page, 10) || 0, 0), maxPage);
+  const logs = repo.getRecentLogs(LOGS_PAGE_SIZE, page * LOGS_PAGE_SIZE);
+  res.render('logs', { logs, page, maxPage, total });
 });
 
 app.listen(PORT, () => {

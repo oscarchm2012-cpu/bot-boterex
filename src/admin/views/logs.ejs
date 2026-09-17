@@ -1,0 +1,50 @@
+<%- include('partials/header', { title: 'Logi' }) %>
+
+<h1>Logi</h1>
+
+<div class="card">
+  <% if (logs.length === 0) { %>
+    <p class="empty">Brak zdarzeń do wyświetlenia.</p>
+  <% } else { %>
+    <table>
+      <thead>
+        <tr>
+          <th>Czas</th>
+          <th>Użytkownik</th>
+          <th>Typ</th>
+          <th>Zdarzenie</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% logs.forEach((log) => { %>
+          <tr>
+            <td class="muted"><%= log.created_at %></td>
+            <td>
+              <% if (log.username) { %>
+                <%= log.username %><br /><span class="muted"><%= log.user_id %></span>
+              <% } else { %>
+                <span class="muted">—</span>
+              <% } %>
+            </td>
+            <td><span class="pill"><%= log.event_type %></span></td>
+            <td><%= log.message %></td>
+          </tr>
+        <% }) %>
+      </tbody>
+    </table>
+
+    <div class="pagination-row" style="margin-top:16px; display:flex; gap:12px; align-items:center; justify-content:space-between">
+      <span class="muted">Strona <%= page + 1 %> / <%= maxPage + 1 %> • <%= total %> zdarzeń</span>
+      <div style="display:flex; gap:8px">
+        <% if (page > 0) { %>
+          <a class="btn secondary" href="/logs?page=<%= page - 1 %>">&larr; Poprzednia</a>
+        <% } %>
+        <% if (page < maxPage) { %>
+          <a class="btn secondary" href="/logs?page=<%= page + 1 %>">Następna &rarr;</a>
+        <% } %>
+      </div>
+    </div>
+  <% } %>
+</div>
+
+<%- include('partials/footer') %>

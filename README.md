@@ -107,6 +107,10 @@ Dostępny pod `http://localhost:3001` (albo portem z `ADMIN_PORT`). Zakładki:
   najbliższe 7 dni z wyprzedzeniem.
 - **Kanały** – lista kanałów głosowych zsynchronizowana z serwera Discord; włączanie/wyłączanie
   zarabiania i mnożnik per kanał.
+- **Logi** – chronologiczny log zdarzeń (zakupy, zjedzone owoce, ewolucje zwierzaka, odbiór
+  startowego peta, akcje z panelu: nadpisanie statystyk, czyszczenie buffa, zmiana konfiguracji
+  kanału/owocu, edycje ekwipunku i zwierząt) ze stronicowaniem po 50. Nie obejmuje pojedynczych
+  naliczeń zarobków z VC (te są zbyt częste, żeby log był czytelny).
 
 **Bez żadnego uwierzytelniania** — narzędzie wyłącznie do użytku lokalnego. Nie wystawiaj go publicznie
 bez dodania logowania.

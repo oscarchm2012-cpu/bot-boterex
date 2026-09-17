@@ -115,6 +115,22 @@ withTransaction(() => {
     );
 
     CREATE INDEX IF NOT EXISTS idx_channel_config_history ON channel_config_history(channel_id, changed_at);
+
+    -- Log zdarzeń widoczny w panelu administratora (zakładka "Logi") - zakupy, zjedzone owoce,
+    -- ewolucje peta, odbiór startowego zwierzaka i akcje administratora (nadpisanie statystyk,
+    -- czyszczenie buffa, zmiana konfiguracji kanału/owocu, edycje ekwipunku i zwierząt). Celowo
+    -- NIE loguje pojedynczych naliczeń zarobków z VC (co ~10s dla każdej aktywnej osoby) - to
+    -- zalałoby log tysiącami wpisów dziennie bez realnej wartości informacyjnej.
+    CREATE TABLE IF NOT EXISTS event_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      user_id TEXT,
+      username TEXT,
+      event_type TEXT NOT NULL,
+      message TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_event_log_created ON event_log(id DESC);
   `);
 
   const DEFAULT_FRUITS = [
@@ -405,6 +421,14 @@ const selectChannelConfigHistorySince = db.prepare(`
   ORDER BY changed_at ASC
 `);
 
+const insertLogEvent = db.prepare(`
+  INSERT INTO event_log (user_id, username, event_type, message) VALUES (?, ?, ?, ?)
+`);
+const selectRecentLogs = db.prepare(`
+  SELECT * FROM event_log ORDER BY id DESC LIMIT ? OFFSET ?
+`);
+const selectLogCount = db.prepare(`SELECT COUNT(*) AS cnt FROM event_log`);
+
 const RANKABLE_COLUMNS = new Set(['messages_count', 'voice_seconds', 'stream_seconds']);
 const topUsersQueries = Object.fromEntries(
   [...RANKABLE_COLUMNS].map((column) => [
@@ -467,36 +491,67 @@ function safeInt(n, fallback = 0) {
 // innego nie zmieniło go od otwarcia formularza), albo `false`, jeśli wystąpił konflikt i NIC
 // nie zostało nadpisane.
 function updateUserStats(userId, { messagesCount, voiceSeconds, streamSeconds, money, starterPetClaimed, expectedVersion }) {
-  const result = updateUserStatsStmt.run(
-    Math.max(0, safeInt(messagesCount)),
-    Math.max(0, safeInt(voiceSeconds)),
-    Math.max(0, safeInt(streamSeconds)),
-    safeInt(money),
-    starterPetClaimed ? 1 : 0,
-    userId,
-    safeInt(expectedVersion, -1),
-  );
-  return result.changes > 0;
+  const safeMessages = Math.max(0, safeInt(messagesCount));
+  const safeVoice = Math.max(0, safeInt(voiceSeconds));
+  const safeStream = Math.max(0, safeInt(streamSeconds));
+  const safeMoney = safeInt(money);
+  return withTransaction(() => {
+    const result = updateUserStatsStmt.run(
+      safeMessages,
+      safeVoice,
+      safeStream,
+      safeMoney,
+      starterPetClaimed ? 1 : 0,
+      userId,
+      safeInt(expectedVersion, -1),
+    );
+    if (result.changes === 0) return false;
+    const user = selectUser.get(userId);
+    logEvent(
+      userId,
+      user?.username ?? userId,
+      'admin_edit_stats',
+      `Panel: nadpisano statystyki - wiadomości=${safeMessages}, VC=${safeVoice}s, stream=${safeStream}s, pieniądze=${safeMoney}$, starter=${starterPetClaimed ? 'tak' : 'nie'}`,
+    );
+    return true;
+  });
 }
 
 function clearActiveFruitBuff(userId) {
-  clearActiveFruitBuffStmt.run(userId);
+  withTransaction(() => {
+    const user = selectUser.get(userId);
+    clearActiveFruitBuffStmt.run(userId);
+    logEvent(userId, user?.username ?? userId, 'admin_clear_buff', 'Panel: wyczyszczono aktywny buff owocowy');
+  });
 }
 
 function deleteInventoryItem(userId, itemKey) {
-  deleteInventoryItemStmt.run(userId, itemKey);
+  withTransaction(() => {
+    const user = selectUser.get(userId);
+    deleteInventoryItemStmt.run(userId, itemKey);
+    logEvent(userId, user?.username ?? userId, 'admin_inventory', `Panel: usunięto "${itemKey}" z ekwipunku`);
+  });
 }
 
 function setInventoryQuantity(userId, itemKey, itemName, quantity) {
-  if (quantity <= 0) {
-    deleteInventoryItemStmt.run(userId, itemKey);
-    return;
-  }
-  setInventoryQuantityStmt.run(userId, itemKey, itemName, quantity);
+  withTransaction(() => {
+    const user = selectUser.get(userId);
+    if (quantity <= 0) {
+      deleteInventoryItemStmt.run(userId, itemKey);
+      logEvent(userId, user?.username ?? userId, 'admin_inventory', `Panel: usunięto "${itemName}" z ekwipunku`);
+      return;
+    }
+    setInventoryQuantityStmt.run(userId, itemKey, itemName, quantity);
+    logEvent(userId, user?.username ?? userId, 'admin_inventory', `Panel: ustawiono ilość "${itemName}" na ${quantity}`);
+  });
 }
 
 function deletePet(userId, petId) {
-  deletePetStmt.run(petId, userId);
+  withTransaction(() => {
+    const user = selectUser.get(userId);
+    deletePetStmt.run(petId, userId);
+    logEvent(userId, user?.username ?? userId, 'admin_pet', `Panel: usunięto zwierzaka (id ${petId})`);
+  });
 }
 
 function spendMoney(userId, amount) {
@@ -542,6 +597,7 @@ function buyShopItem(userId, username, itemKey, itemName, price) {
     if (paid.changes === 0) return false;
     ensureUser(userId, username);
     upsertInventoryItem.run(userId, itemKey, itemName, 1);
+    logEvent(userId, username, 'purchase', `Kupił(a) "${itemName}" za ${price}$`);
     return true;
   });
 }
@@ -557,6 +613,8 @@ function eatFruit(userId, itemKey, itemName, bonus, durationMin, quantity = 1) {
     insertEatenFruit.run(userId, itemKey, itemName);
     const expiresAt = Date.now() + durationMin * 60_000;
     activateFruitBuffStmt.run(itemKey, itemName, bonus, expiresAt, userId);
+    const user = selectUser.get(userId);
+    logEvent(userId, user?.username ?? userId, 'fruit_eaten', `Zjadł(a) "${itemName}" (+${bonus}x na ${durationMin} min)`);
     return expiresAt;
   });
 }
@@ -578,11 +636,19 @@ function hasClaimedStarterPet(userId) {
 // Oznaczenie startowego peta jako odebranego i dodanie go do ekwipunku zwierząt
 // w jednej transakcji. `stage` to gwarantowany minimalny etap ewolucji tego peta
 // (np. ręczny grant z panelu admina) - /profil bierze wyższy z: poziomu i tego etapu.
-function claimStarterPet(userId, username, petName, petEmoji, stage = 1) {
+function claimStarterPet(userId, username, petName, petEmoji, stage = 1, isAdminGrant = false) {
   withTransaction(() => {
     ensureUser(userId, username);
     markStarterPetClaimed.run(userId);
     insertPet.run(userId, petName, petEmoji, stage);
+    logEvent(
+      userId,
+      username,
+      isAdminGrant ? 'admin_pet' : 'pet_claimed',
+      isAdminGrant
+        ? `Panel: przyznano zwierzaka "${petName}" na etapie ${stage}`
+        : `Odebrał(a) startowego zwierzaka "${petName}"`,
+    );
   });
 }
 
@@ -614,7 +680,15 @@ function upgradePetStage(userId, petId, newStage, newPetName, price) {
       if (paid.changes === 0) return false;
     }
     const updated = updatePetStageStmt.run(newStage, newPetName, petId, userId);
-    return updated.changes > 0;
+    if (updated.changes === 0) return false;
+    const user = selectUser.get(userId);
+    logEvent(
+      userId,
+      user?.username ?? userId,
+      'pet_upgrade',
+      `Ewolucja zwierzaka do etapu ${newStage} (${newPetName}) za ${price}$`,
+    );
+    return true;
   });
 }
 
@@ -642,6 +716,14 @@ function safeNumber(n, fallback) {
   return Number.isFinite(num) ? num : fallback;
 }
 
+// Dopisanie wpisu do logu widocznego w panelu (zakładka "Logi") - patrz komentarz przy tabeli
+// event_log. `userId`/`username` mogą być null dla akcji bez konkretnego adresata (np. zmiana
+// konfiguracji kanału). Wołane WEWNĄTRZ tej samej transakcji co właściwa zmiana danych (tam,
+// gdzie to możliwe), żeby log nigdy nie rozjechał się z rzeczywistym stanem.
+function logEvent(userId, username, eventType, message) {
+  insertLogEvent.run(userId ?? null, username ?? null, eventType, message);
+}
+
 function updateFruit(key, name, price, durationMin, bonus) {
   // Zabezpieczenie na poziomie bazy - niezależnie od tego, skąd przyszło żądanie (panel,
   // bezpośrednie POST), cena/czas/bonus nie mogą wylądować jako ujemne, nieskończone albo NaN
@@ -649,7 +731,15 @@ function updateFruit(key, name, price, durationMin, bonus) {
   const safePrice = Math.max(0, Math.round(safeNumber(price, 0)));
   const safeDurationMin = Math.max(1, Math.round(safeNumber(durationMin, 1)));
   const safeBonus = Math.max(0, safeNumber(bonus, 0));
-  updateFruitStmt.run(name, safePrice, safeDurationMin, safeBonus, key);
+  withTransaction(() => {
+    updateFruitStmt.run(name, safePrice, safeDurationMin, safeBonus, key);
+    logEvent(
+      null,
+      null,
+      'admin_fruit_catalog',
+      `Panel: owoc "${name}" (${key}) - cena=${safePrice}$, czas=${safeDurationMin}min, bonus=+${safeBonus}x`,
+    );
+  });
 }
 
 const DEFAULT_CHANNEL_CONFIG = { earning_enabled: 1, multiplier: 1, updated_at: 0 };
@@ -684,6 +774,12 @@ function setChannelConfig(channelId, channelName, earningEnabled, multiplier) {
   withTransaction(() => {
     setChannelConfigStmt.run(channelId, channelName, enabledInt, safeMultiplier, changedAt);
     insertChannelConfigHistory.run(channelId, enabledInt, safeMultiplier, changedAt);
+    logEvent(
+      null,
+      null,
+      'admin_channel_config',
+      `Panel: kanał "${channelName}" (${channelId}) - zarabianie ${enabledInt ? 'włączone' : 'wyłączone'}, mnożnik ×${safeMultiplier}`,
+    );
   });
 }
 
@@ -705,6 +801,14 @@ function getTopUsers(column, limit, offset) {
     throw new Error(`Nieprawidłowa kolumna rankingu: ${column}`);
   }
   return topUsersQueries[column].all(limit, offset);
+}
+
+function getRecentLogs(limit, offset) {
+  return selectRecentLogs.all(limit, offset);
+}
+
+function countLogEvents() {
+  return selectLogCount.get().cnt;
 }
 
 module.exports = {
@@ -751,4 +855,7 @@ module.exports = {
   syncChannel,
   setChannelConfig,
   deleteChannelConfig,
+  logEvent,
+  getRecentLogs,
+  countLogEvents,
 };
