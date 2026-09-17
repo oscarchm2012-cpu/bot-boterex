@@ -17,7 +17,6 @@ const {
   formatDurationShort,
   computeXp,
   computeLevel,
-  computeEvolutionStage,
   getEvolutionName,
   EVOLUTION_NAMES,
 } = require('../utils');
@@ -35,8 +34,9 @@ app.use(express.static(path.join(__dirname, 'public')));
 function withDerived(user) {
   const xp = computeXp(user.voice_seconds);
   const { level } = computeLevel(xp);
-  const levelStage = computeEvolutionStage(level);
-  const stage = Math.max(levelStage, repo.getHighestPetStage(user.user_id));
+  // Pet już nie ewoluuje automatycznie z poziomem (patrz /ulepszpeta) - etap to wyłącznie to,
+  // co faktycznie kupione/przyznane, z bazowym minimum ×1 dla osoby bez żadnego peta.
+  const stage = Math.max(1, repo.getHighestPetStage(user.user_id));
   return {
     ...user,
     level,

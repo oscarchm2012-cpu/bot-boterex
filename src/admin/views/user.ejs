@@ -120,9 +120,9 @@
 
   <h2>Dodaj zwierzaka</h2>
   <p class="muted" style="margin-top:-6px">
-    Wybierz jeden z 15 istniejących etapów ewolucji kaczki. Trafi do ekwipunku zwierząt i ustawi
-    <strong>minimalny gwarantowany etap</strong> widoczny na karcie /profil — jeśli poziom tej osoby
-    naturalnie da wyższy etap, nadal będzie rósł, ale nigdy nie spadnie poniżej przyznanego.
+    Wybierz jeden z 15 istniejących etapów ewolucji kaczki. Ustawi to etap widoczny na karcie
+    /profil — zwierzak NIE ewoluuje już sam z poziomem, gracze kupują kolejne etapy komendą
+    <code>/ulepszpeta</code>, więc traktuj to jako ręczne nadpisanie tego, co mają obecnie.
   </p>
   <form class="inventory-row" method="POST" action="/users/<%= user.user_id %>/pets">
     <select name="petName" style="max-width:280px">

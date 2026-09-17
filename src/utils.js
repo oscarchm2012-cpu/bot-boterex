@@ -19,7 +19,6 @@ function formatMoney(amount) {
 
 const XP_PER_VOICE_SECOND = 1 / 10;
 const XP_BASE = 50;
-const EVOLUTION_LEVELS_PER_STAGE = 10;
 const MAX_EVOLUTION_STAGE = 15;
 const MONEY_MULTIPLIER_STEP = 0.5;
 
@@ -41,11 +40,6 @@ function computeLevel(xp) {
     xpNeeded,
     progress: xpNeeded > 0 ? xpIntoLevel / xpNeeded : 1,
   };
-}
-
-// Kaczka zmienia wygląd co 10 poziomów, maksymalnie do etapu 15.
-function computeEvolutionStage(level) {
-  return Math.min(MAX_EVOLUTION_STAGE, Math.floor((level - 1) / EVOLUTION_LEVELS_PER_STAGE) + 1);
 }
 
 // Każdy etap ewolucji dodaje +0.50x do mnożnika zarobków na kanale głosowym.
@@ -76,14 +70,35 @@ function getEvolutionName(stage) {
   return EVOLUTION_NAMES[clamped - 1];
 }
 
+// Wymagania do ręcznego ulepszenia peta o etap (/ulepszpeta) - klucz to etap DOCELOWY. Etap 1 jest
+// darmowy (start po /odbierzpeta, bez wpisu tutaj) - pet już nie ewoluuje automatycznie z
+// poziomem, trzeba świadomie kupić każdy kolejny etap, mając zarówno wymagany poziom, jak i pieniądze.
+const PET_UPGRADE_REQUIREMENTS = {
+  2: { level: 11, price: 100 },
+  3: { level: 21, price: 200 },
+  4: { level: 31, price: 350 },
+  5: { level: 41, price: 550 },
+  6: { level: 51, price: 800 },
+  7: { level: 61, price: 1100 },
+  8: { level: 71, price: 1450 },
+  9: { level: 81, price: 1850 },
+  10: { level: 91, price: 2300 },
+  11: { level: 101, price: 2800 },
+  12: { level: 111, price: 3350 },
+  13: { level: 121, price: 3950 },
+  14: { level: 131, price: 4600 },
+  15: { level: 141, price: 5300 },
+};
+
 module.exports = {
   formatDuration,
   formatDurationShort,
   formatMoney,
   computeXp,
   computeLevel,
-  computeEvolutionStage,
   computeMoneyMultiplier,
   getEvolutionName,
   EVOLUTION_NAMES,
+  MAX_EVOLUTION_STAGE,
+  PET_UPGRADE_REQUIREMENTS,
 };

@@ -1,10 +1,13 @@
 const { SlashCommandBuilder, EmbedBuilder, AttachmentBuilder } = require('discord.js');
-const { hasClaimedStarterPet, claimStarterPet, getUserStats } = require('../database');
+const { hasClaimedStarterPet, claimStarterPet } = require('../database');
 const { renderDuckMascot } = require('../cardRenderer');
-const { computeXp, computeLevel, computeEvolutionStage, getEvolutionName } = require('../utils');
+const { getEvolutionName } = require('../utils');
 
 const STARTER_PET_NAME = 'Kaczka';
 const STARTER_PET_EMOJI = '🦆';
+// Pet zawsze startuje na etapie 1 - już nie ewoluuje automatycznie z poziomem, kolejne etapy
+// kupuje się świadomie komendą /ulepszpeta (wymaga poziomu i zapłaty).
+const STARTER_STAGE = 1;
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -22,21 +25,15 @@ module.exports = {
       return;
     }
 
-    const stats = getUserStats(userId);
-    const xp = computeXp(stats?.voice_seconds ?? 0);
-    const { level } = computeLevel(xp);
-    const evolutionStage = computeEvolutionStage(level);
-    const evolutionName = getEvolutionName(evolutionStage);
+    claimStarterPet(userId, interaction.user.tag, STARTER_PET_NAME, STARTER_PET_EMOJI, STARTER_STAGE);
 
-    claimStarterPet(userId, interaction.user.tag, STARTER_PET_NAME, STARTER_PET_EMOJI, evolutionStage);
-
-    const attachment = new AttachmentBuilder(await renderDuckMascot(evolutionStage), { name: 'kaczka.png' });
+    const attachment = new AttachmentBuilder(await renderDuckMascot(STARTER_STAGE), { name: 'kaczka.png' });
 
     const embed = new EmbedBuilder()
       .setColor(0x6c8cff)
       .setTitle(`${STARTER_PET_EMOJI} Nowy zwierzak!`)
       .setDescription(
-        `Gratulacje! Do Twojego ekwipunku trafiła **${STARTER_PET_NAME}** (${evolutionName}).\nSprawdź ją komendą \`/profil\`.`,
+        `Gratulacje! Do Twojego ekwipunku trafiła **${STARTER_PET_NAME}** (${getEvolutionName(STARTER_STAGE)}).\nSprawdź ją komendą \`/profil\`, a kolejne etapy ewolucji kup komendą \`/ulepszpeta\`.`,
       )
       .setThumbnail('attachment://kaczka.png')
       .setTimestamp();

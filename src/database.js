@@ -289,6 +289,14 @@ const selectPets = db.prepare(`
 const selectHighestPetStage = db.prepare(`
   SELECT MAX(stage) AS maxStage FROM pets WHERE user_id = ?
 `);
+// Pet, który realnie ewoluuje pod /ulepszpeta - "aktywny" to ten z obecnie najwyższym etapem
+// (zwykle jedyny, chyba że admin ręcznie dograł dodatkowego z panelu).
+const selectHighestPet = db.prepare(`
+  SELECT * FROM pets WHERE user_id = ? ORDER BY stage DESC, obtained_at DESC, id DESC LIMIT 1
+`);
+const updatePetStageStmt = db.prepare(`
+  UPDATE pets SET stage = ?, pet_name = ? WHERE id = ? AND user_id = ?
+`);
 
 const selectShopState = db.prepare(`SELECT * FROM shop_state WHERE shop_date = ?`);
 const upsertShopState = db.prepare(`
@@ -590,6 +598,26 @@ function getHighestPetStage(userId) {
   return selectHighestPetStage.get(userId)?.maxStage ?? 0;
 }
 
+// Zwraca pet, który /ulepszpeta ma faktycznie podnieść o etap - patrz komentarz przy selectHighestPet.
+function getHighestPet(userId) {
+  return selectHighestPet.get(userId) ?? null;
+}
+
+// Odjęcie ceny i podniesienie etapu peta o jeden w jednej transakcji - albo obie operacje się
+// powiodą, albo żadna (bez ryzyka "zapłacił, ale pet nie ewoluował"). Zwraca `false`, jeśli
+// zabrakło pieniędzy (atomowy warunek w spendMoneyStmt - `price <= 0` traktujemy jak darmowy
+// etap 1, gdzie nic nie trzeba płacić).
+function upgradePetStage(userId, petId, newStage, newPetName, price) {
+  return withTransaction(() => {
+    if (price > 0) {
+      const paid = spendMoneyStmt.run(price, userId, price);
+      if (paid.changes === 0) return false;
+    }
+    const updated = updatePetStageStmt.run(newStage, newPetName, petId, userId);
+    return updated.changes > 0;
+  });
+}
+
 function getShopState(shopDate) {
   return selectShopState.get(shopDate);
 }
@@ -694,6 +722,8 @@ module.exports = {
   getLatestPet,
   getPets,
   getHighestPetStage,
+  getHighestPet,
+  upgradePetStage,
   getShopState,
   setShopState,
   spendMoney,

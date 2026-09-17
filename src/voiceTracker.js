@@ -2,14 +2,13 @@ const {
   addVoiceTime,
   addStreamTime,
   addMoney,
-  getUserStats,
   getActiveFruitBuff,
   getRawFruitBuff,
   getHighestPetStage,
   getChannelConfig,
   getChannelConfigHistorySince,
 } = require('./database');
-const { computeXp, computeLevel, computeEvolutionStage, computeMoneyMultiplier } = require('./utils');
+const { computeMoneyMultiplier } = require('./utils');
 
 // userId -> { channelId, channelName, joinedAt, muted }
 const activeVoiceSessions = new Map();
@@ -48,9 +47,10 @@ function elapsedSeconds(startedAtMs) {
   return Math.floor((Date.now() - startedAtMs) / 1000);
 }
 
-// Mnożnik zarobków = (mnożnik z etapu ewolucji kaczki [wyższy z: etapu z poziomu i etapu
-// ręcznie przyznanego] + bonus z owocu) × mnożnik kanału głosowego, na którym użytkownik obecnie
-// zarabia. Zwraca 0, jeśli kanał w ogóle nie pozwala zarabiać.
+// Mnożnik zarobków = (mnożnik z etapu ewolucji peta, kupionego przez /ulepszpeta - pet już NIE
+// ewoluuje automatycznie z poziomem, poziom tylko odblokowuje możliwość zakupu kolejnego etapu +
+// bonus z owocu) × mnożnik kanału głosowego, na którym użytkownik obecnie zarabia. Zwraca 0,
+// jeśli kanał w ogóle nie pozwala zarabiać.
 //
 // `fruitBonusOverride`, jeśli podany, zastępuje żywy odczyt buffa z bazy - używane przez
 // rawEarningAmount, gdy rozliczany fragment okna ma zapamiętany (ewentualnie już wygasły w bazie,
@@ -67,12 +67,9 @@ function currentMoneyMultiplier(userId, fruitBonusOverride, channelConfigOverrid
   }
   if (!channelConfig || channelConfig.earning_enabled === 0) return 0;
 
-  const stats = getUserStats(userId);
-  const xp = computeXp(stats?.voice_seconds ?? 0);
-  const { level } = computeLevel(xp);
-  const levelStage = computeEvolutionStage(level);
-  const grantedStage = getHighestPetStage(userId);
-  const stage = Math.max(levelStage, grantedStage);
+  // Math.max(1, ...) - bez zdobytego/kupionego peta (etap 0) nadal liczy się bazowy etap 1
+  // (×1, bez bonusu), zamiast ujemnego mnożnika, jaki dałoby computeMoneyMultiplier(0).
+  const stage = Math.max(1, getHighestPetStage(userId));
   const duckMultiplier = computeMoneyMultiplier(stage);
 
   const fruitBonus = fruitBonusOverride !== undefined ? fruitBonusOverride : (getActiveFruitBuff(userId)?.bonus ?? 0);

@@ -50,7 +50,8 @@ kompilacji natywnej), którą można edytować przez dołączony panel administr
 | `/info [uzytkownik]` | Karta ze statystykami: wiadomości, czas na VC, czas streamu, aktualna gra, Spotify. |
 | `/profil [uzytkownik]` | Karta profilu: pieniądze, poziom/XP, etap ewolucji kaczki, aktywny owoc, przycisk "Statystyki". |
 | `/top kategoria` | Ranking serwera (wiadomości / czas na VC / czas streamu) z przewijaniem stron. |
-| `/odbierzpeta` | Jednorazowy odbiór startowego zwierzaka (kaczki) do ekwipunku. |
+| `/odbierzpeta` | Jednorazowy odbiór startowego zwierzaka (kaczki, etap 1) do ekwipunku. |
+| `/ulepszpeta` | Kupuje kolejny etap ewolucji zwierzaka (wymaga poziomu i zapłaty — patrz niżej). |
 | `/sklep` | Pokazuje dzisiejszą ofertę sklepu (4 losowe owoce, odświeżana co 24h). |
 | `/kup pozycja` | Kupuje owoc z dzisiejszego sklepu za pieniądze. |
 | `/ekwipunek` | Pokazuje wyłącznie własny ekwipunek i saldo. |
@@ -59,11 +60,36 @@ kompilacji natywnej), którą można edytować przez dołączony panel administr
 ## Jak liczą się zarobki
 
 Na kanale głosowym (nie wyciszonym) nalicza się `1$ × mnożnik` za minutę, gdzie mnożnik to suma:
-- **etapu ewolucji kaczki** (rośnie z poziomem, +0.5x co etap; poziom liczy się wyłącznie z czasu na VC),
+- **etapu ewolucji zwierzaka** (+0.5x co etap; etap NIE rośnie automatycznie z poziomem — trzeba go
+  świadomie kupić komendą `/ulepszpeta`, patrz niżej),
 - **aktywnego bonusu z owocu** (czasowy, po użyciu `/zjedzowoc`),
 
 pomnożona przez **mnożnik kanału głosowego** ustawiony w panelu administratora (domyślnie ×1; kanał
 może też mieć całkowicie wyłączone zarabianie).
+
+## Ewolucja zwierzaka (`/ulepszpeta`)
+
+`/odbierzpeta` daje zwierzaka na etapie 1 za darmo. Każdy kolejny etap wymaga jednocześnie
+odpowiedniego **poziomu** (liczonego z czasu na VC) i **zapłaty** — jeśli któregoś z warunków
+brakuje, komenda pokazuje dokładnie, czego dokładnie brakuje, i nic nie kupuje.
+
+| Poziom | Etap | Cena |
+| ---: | ---: | ---: |
+| 1 | 1 | Darmowy |
+| 11 | 2 | 100 $ |
+| 21 | 3 | 200 $ |
+| 31 | 4 | 350 $ |
+| 41 | 5 | 550 $ |
+| 51 | 6 | 800 $ |
+| 61 | 7 | 1100 $ |
+| 71 | 8 | 1450 $ |
+| 81 | 9 | 1850 $ |
+| 91 | 10 | 2300 $ |
+| 101 | 11 | 2800 $ |
+| 111 | 12 | 3350 $ |
+| 121 | 13 | 3950 $ |
+| 131 | 14 | 4600 $ |
+| 141 | 15 | 5300 $ |
 
 ## Panel administratora (lokalnie)
 

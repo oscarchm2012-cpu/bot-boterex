@@ -13,7 +13,6 @@ const {
   formatMoney,
   computeXp,
   computeLevel,
-  computeEvolutionStage,
   computeMoneyMultiplier,
   getEvolutionName,
 } = require('../utils');
@@ -30,13 +29,11 @@ async function buildProfilMessage(target) {
 
   const xp = computeXp(voiceSeconds);
   const { level, xpIntoLevel, xpNeeded, progress } = computeLevel(xp);
-  const levelStage = computeEvolutionStage(level);
 
   const latestPet = getLatestPet(target.id);
-  // Etap = wyższy z: naturalnej ewolucji z poziomu i etapu ręcznie przyznanego (np. z panelu admina) -
-  // levelowanie nigdy nie "cofa" tego, co dostałeś, ale wciąż może Cię wynieść wyżej.
-  const grantedStage = getHighestPetStage(target.id);
-  const evolutionStage = Math.max(levelStage, grantedStage);
+  // Pet już nie ewoluuje automatycznie z poziomem - etap to wyłącznie to, co kupione przez
+  // /ulepszpeta (albo ręcznie przyznane z panelu admina), z bazowym minimum ×1 bez żadnego peta.
+  const evolutionStage = Math.max(1, getHighestPetStage(target.id));
   const petText = latestPet ? getEvolutionName(evolutionStage) : 'Brak';
   const multiplier = computeMoneyMultiplier(evolutionStage);
 
