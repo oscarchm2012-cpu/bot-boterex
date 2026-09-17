@@ -39,7 +39,8 @@ withTransaction(() => {
       voice_seconds INTEGER NOT NULL DEFAULT 0,
       stream_seconds INTEGER NOT NULL DEFAULT 0,
       first_seen TEXT NOT NULL DEFAULT (datetime('now')),
-      last_seen TEXT NOT NULL DEFAULT (datetime('now'))
+      last_seen TEXT NOT NULL DEFAULT (datetime('now')),
+      version INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS voice_channel_time (
@@ -100,6 +101,20 @@ withTransaction(() => {
       multiplier REAL NOT NULL DEFAULT 1.0,
       updated_at INTEGER NOT NULL DEFAULT 0
     );
+
+    -- Pełna historia zmian ustawień kanału (nie tylko bieżący stan w channel_config) - potrzebna,
+    -- żeby rozliczenie zarobków poprawnie rozbiło okno, gdy MIĘDZY dwoma rozliczeniami admin
+    -- zmienił mnożnik więcej niż raz (samo porównanie "migawka sprzed vs stan teraz" widziałoby
+    -- tylko ostatnią z tych zmian i zgubiłoby wartości pośrednie) - patrz voiceTracker.js.
+    CREATE TABLE IF NOT EXISTS channel_config_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      channel_id TEXT NOT NULL,
+      earning_enabled INTEGER NOT NULL,
+      multiplier REAL NOT NULL,
+      changed_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_channel_config_history ON channel_config_history(channel_id, changed_at);
   `);
 
   const DEFAULT_FRUITS = [
@@ -142,6 +157,14 @@ withTransaction(() => {
       ALTER TABLE users ADD COLUMN active_fruit_expires_at INTEGER;
     `);
   }
+  // Wersja rekordu do wykrywania konfliktów zapisu w panelu administratora (optimistic locking) -
+  // sprawdzana ATOMOWO w samym warunku UPDATE (WHERE version = ?), nie osobnym SELECT-em przed
+  // zapisem. W przeciwieństwie do last_seen (rozdzielczość do sekundy - dwie zmiany w tej samej
+  // sekundzie były nierozróżnialne) rośnie o dokładnie 1 przy każdym zapisie, więc żadna zmiana,
+  // nawet w tej samej chwili co inna, nie umknie wykryciu.
+  if (!userColumns.some((c) => c.name === 'version')) {
+    db.exec(`ALTER TABLE users ADD COLUMN version INTEGER NOT NULL DEFAULT 0`);
+  }
 
   const petColumns = db.prepare(`PRAGMA table_info(pets)`).all();
   if (!petColumns.some((c) => c.name === 'stage')) {
@@ -177,20 +200,22 @@ const upsertUser = db.prepare(`
   ON CONFLICT(user_id) DO UPDATE SET username = excluded.username, last_seen = datetime('now')
 `);
 
+// `version` rośnie przy każdym z tych zapisów - patrz komentarz przy migracji kolumny `version`
+// i przy updateUserStatsStmt niżej.
 const bumpMessages = db.prepare(`
-  UPDATE users SET messages_count = messages_count + 1, last_seen = datetime('now') WHERE user_id = ?
+  UPDATE users SET messages_count = messages_count + 1, version = version + 1, last_seen = datetime('now') WHERE user_id = ?
 `);
 
 const bumpVoiceSeconds = db.prepare(`
-  UPDATE users SET voice_seconds = voice_seconds + ?, last_seen = datetime('now') WHERE user_id = ?
+  UPDATE users SET voice_seconds = voice_seconds + ?, version = version + 1, last_seen = datetime('now') WHERE user_id = ?
 `);
 
 const bumpStreamSeconds = db.prepare(`
-  UPDATE users SET stream_seconds = stream_seconds + ?, last_seen = datetime('now') WHERE user_id = ?
+  UPDATE users SET stream_seconds = stream_seconds + ?, version = version + 1, last_seen = datetime('now') WHERE user_id = ?
 `);
 
 const bumpMoney = db.prepare(`
-  UPDATE users SET money = money + ?, last_seen = datetime('now') WHERE user_id = ?
+  UPDATE users SET money = money + ?, version = version + 1, last_seen = datetime('now') WHERE user_id = ?
 `);
 
 const spendMoneyStmt = db.prepare(`
@@ -208,6 +233,12 @@ const selectUser = db.prepare(`SELECT * FROM users WHERE user_id = ?`);
 const selectAllUsers = db.prepare(`SELECT * FROM users ORDER BY last_seen DESC`);
 const selectUserCount = db.prepare(`SELECT COUNT(*) AS cnt FROM users`);
 
+// Warunkowy zapis (optimistic locking) - `WHERE ... AND version = ?` sprawdza atomowo, w tym
+// samym zapytaniu co sam UPDATE, czy rekord nie zmienił się od momentu, gdy admin otworzył
+// formularz. Bez tego (np. osobny SELECT porównujący last_seen PRZED wykonaniem UPDATE) zawsze
+// zostaje okno czasowe między sprawdzeniem a zapisem, w którym coś innego mogłoby zdążyć
+// zmienić rekord - a przy last_seen z rozdzielczością do sekundy dwie zmiany w tej samej
+// sekundzie były w ogóle nierozróżnialne. `changes === 0` oznacza konflikt: nic nie zapisano.
 const updateUserStatsStmt = db.prepare(`
   UPDATE users SET
     messages_count = ?,
@@ -215,8 +246,9 @@ const updateUserStatsStmt = db.prepare(`
     stream_seconds = ?,
     money = ?,
     starter_pet_claimed = ?,
+    version = version + 1,
     last_seen = datetime('now')
-  WHERE user_id = ?
+  WHERE user_id = ? AND version = ?
 `);
 const clearActiveFruitBuffStmt = db.prepare(`
   UPDATE users SET
@@ -239,7 +271,7 @@ const setInventoryQuantityStmt = db.prepare(`
 const deletePetStmt = db.prepare(`DELETE FROM pets WHERE id = ? AND user_id = ?`);
 
 const markStarterPetClaimed = db.prepare(`
-  UPDATE users SET starter_pet_claimed = 1, last_seen = datetime('now') WHERE user_id = ?
+  UPDATE users SET starter_pet_claimed = 1, version = version + 1, last_seen = datetime('now') WHERE user_id = ?
 `);
 const insertPet = db.prepare(`
   INSERT INTO pets (user_id, pet_name, pet_emoji, stage) VALUES (?, ?, ?, ?)
@@ -346,6 +378,21 @@ const setChannelConfigStmt = db.prepare(`
 `);
 const deleteChannelConfigStmt = db.prepare(`DELETE FROM channel_config WHERE channel_id = ?`);
 
+const insertChannelConfigHistory = db.prepare(`
+  INSERT INTO channel_config_history (channel_id, earning_enabled, multiplier, changed_at)
+  VALUES (?, ?, ?, ?)
+`);
+// Wszystkie zmiany danego kanału PO `sinceMs` (wyłącznie), rosnąco - voiceTracker odtwarza z nich
+// pełny przebieg mnożnika w rozliczanym oknie, więc nawet kilka zmian między dwoma rozliczeniami
+// zostanie policzonych osobno zamiast zgubienia wartości pośrednich (patrz komentarz przy tabeli
+// channel_config_history).
+const selectChannelConfigHistorySince = db.prepare(`
+  SELECT earning_enabled, multiplier, changed_at AS changedAt
+  FROM channel_config_history
+  WHERE channel_id = ? AND changed_at > ?
+  ORDER BY changed_at ASC
+`);
+
 const RANKABLE_COLUMNS = new Set(['messages_count', 'voice_seconds', 'stream_seconds']);
 const topUsersQueries = Object.fromEntries(
   [...RANKABLE_COLUMNS].map((column) => [
@@ -402,16 +449,22 @@ function safeInt(n, fallback = 0) {
   return Math.trunc(safeNumber(n, fallback));
 }
 
-// Panel administratora: nadpisanie surowych statystyk użytkownika (bez zmiany last_seen logiki gry).
-function updateUserStats(userId, { messagesCount, voiceSeconds, streamSeconds, money, starterPetClaimed }) {
-  updateUserStatsStmt.run(
+// Panel administratora: nadpisanie surowych statystyk użytkownika (bez zmiany last_seen logiki
+// gry). Zapis jest warunkowy (patrz komentarz przy updateUserStatsStmt) - zwraca `true`, jeśli
+// `expectedVersion` wciąż zgadzał się z bieżącą wersją rekordu w momencie zapisu (czyli nic
+// innego nie zmieniło go od otwarcia formularza), albo `false`, jeśli wystąpił konflikt i NIC
+// nie zostało nadpisane.
+function updateUserStats(userId, { messagesCount, voiceSeconds, streamSeconds, money, starterPetClaimed, expectedVersion }) {
+  const result = updateUserStatsStmt.run(
     Math.max(0, safeInt(messagesCount)),
     Math.max(0, safeInt(voiceSeconds)),
     Math.max(0, safeInt(streamSeconds)),
     safeInt(money),
     starterPetClaimed ? 1 : 0,
     userId,
+    safeInt(expectedVersion, -1),
   );
+  return result.changes > 0;
 }
 
 function clearActiveFruitBuff(userId) {
@@ -591,7 +644,20 @@ function syncChannel(channelId, channelName) {
 // i po cichu zapisałoby x1 zamiast x0.
 function setChannelConfig(channelId, channelName, earningEnabled, multiplier) {
   const safeMultiplier = Math.max(0, safeNumber(multiplier, 1));
-  setChannelConfigStmt.run(channelId, channelName, earningEnabled ? 1 : 0, safeMultiplier, Date.now());
+  const enabledInt = earningEnabled ? 1 : 0;
+  const changedAt = Date.now();
+  // Zapis bieżącego stanu i dopisanie go do historii razem w transakcji - inaczej częściowa
+  // awaria mogłaby zmienić channel_config bez odpowiadającego mu wpisu w channel_config_history
+  // (albo odwrotnie), psując dokładność rozliczeń zarobków opartych o tę historię.
+  withTransaction(() => {
+    setChannelConfigStmt.run(channelId, channelName, enabledInt, safeMultiplier, changedAt);
+    insertChannelConfigHistory.run(channelId, enabledInt, safeMultiplier, changedAt);
+  });
+}
+
+// Patrz komentarz przy selectChannelConfigHistorySince.
+function getChannelConfigHistorySince(channelId, sinceMs) {
+  return selectChannelConfigHistorySince.all(channelId, sinceMs);
 }
 
 function deleteChannelConfig(channelId) {
@@ -647,6 +713,7 @@ module.exports = {
   updateFruit,
   getChannelConfig,
   getAllChannelConfigs,
+  getChannelConfigHistorySince,
   syncChannel,
   setChannelConfig,
   deleteChannelConfig,

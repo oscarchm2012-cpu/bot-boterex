@@ -108,24 +108,27 @@ app.get('/users/:id', (req, res) => {
 });
 
 app.post('/users/:id', (req, res) => {
-  const { messagesCount, voiceSeconds, streamSeconds, money, starterPetClaimed, lastSeenAtLoad } = req.body;
+  const { messagesCount, voiceSeconds, streamSeconds, money, starterPetClaimed, versionAtLoad } = req.body;
 
-  // Ochrona przed nadpisaniem świeższych danych starym formularzem: jeśli last_seen zmienił się
-  // od momentu otwarcia strony (np. bot w międzyczasie dopisał aktywność/zarobek tej osobie),
-  // to znaczy że dane w tym formularzu są już nieaktualne - odrzucamy zapis zamiast pisać po nich.
-  const current = repo.getUserStats(req.params.id);
-  if (current && lastSeenAtLoad !== undefined && current.last_seen !== lastSeenAtLoad) {
-    res.redirect(`/users/${req.params.id}?conflict=1`);
-    return;
-  }
-
-  repo.updateUserStats(req.params.id, {
+  // Ochrona przed nadpisaniem świeższych danych starym formularzem (np. bot w międzyczasie
+  // dopisał aktywność/zarobek tej osobie): updateUserStats sam sprawdza ATOMOWO (w warunku
+  // samego UPDATE, nie osobnym SELECT-em przed nim) czy `version` wciąż zgadza się z tą sprzed
+  // otwarcia formularza. Wcześniejsza wersja porównywała last_seen (rozdzielczość do sekundy)
+  // osobnym zapytaniem PRZED zapisem - dwie zmiany w tej samej sekundzie były nierozróżnialne,
+  // a między sprawdzeniem a zapisem i tak zostawało okno na wyścig.
+  const saved = repo.updateUserStats(req.params.id, {
     messagesCount: Number(messagesCount) || 0,
     voiceSeconds: Number(voiceSeconds) || 0,
     streamSeconds: Number(streamSeconds) || 0,
     money: Number(money) || 0,
     starterPetClaimed: starterPetClaimed === 'on',
+    expectedVersion: Number(versionAtLoad),
   });
+
+  if (!saved) {
+    res.redirect(`/users/${req.params.id}?conflict=1`);
+    return;
+  }
   res.redirect(`/users/${req.params.id}`);
 });
 

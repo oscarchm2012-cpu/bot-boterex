@@ -7,6 +7,7 @@ const {
   getRawFruitBuff,
   getHighestPetStage,
   getChannelConfig,
+  getChannelConfigHistorySince,
 } = require('./database');
 const { computeXp, computeLevel, computeEvolutionStage, computeMoneyMultiplier } = require('./utils');
 
@@ -29,14 +30,14 @@ const fruitBuffInfo = new Map();
 // userId -> Timeout, żeby rozliczenie po wygaśnięciu buffa nie czekało do 10 sekund (kosmetyczne -
 // poprawność nie zależy od tego timera, patrz rawEarningAmount/settleEarningWindow).
 const fruitExpiryTimers = new Map();
-// userId -> { earning_enabled, multiplier, updated_at, ... } - migawka konfiguracji kanału sprzed
-// ostatniego rozliczenia (patrz snapshotChannelConfig). Bez tego zmiana mnożnika/wyłączenia
-// zarabiania przez admina w panelu (osobny proces, brak zdarzenia do bota) zaliczałaby się wstecz
-// do całego nierozliczonego okna, bo currentMoneyMultiplier bez override'u czyta konfigurację
-// kanału na żywo. channel_config.updated_at (ustawiane tylko przez panel, nie przez bota) pozwala
-// wykryć DOKŁADNY moment zmiany, jeśli mieści się w rozliczanym oknie, i podzielić je tam - tak
-// samo jak przy wygaśnięciu buffa owocowego (patrz rawEarningAmount). Odświeżana dopiero PO
-// rozliczeniu okna, w którym zmianę wykryto.
+// userId -> { earning_enabled, multiplier, updated_at, ... } - konfiguracja kanału obowiązująca
+// DOKŁADNIE na początku aktualnie nierozliczonego okna zarobkowego tej osoby (patrz
+// snapshotChannelConfig). Same w sobie NIE wystarcza do rozliczenia całego okna - admin mógł
+// zmienić ustawienia kanału więcej niż raz, zanim doszło do kolejnego rozliczenia, a migawka
+// zna tylko stan "na starcie". Dlatego rawEarningAmount łączy ją z PEŁNĄ historią zmian z
+// channel_config_history (getChannelConfigHistorySince) - migawka daje wartość początkową, a
+// historia wszystkie kolejne granice w środku okna, więc żadna zmiana pośrednia nie ginie.
+// Odświeżana dopiero PO rozliczeniu okna do stanu na jego koniec.
 const channelSnapshot = new Map();
 
 function elapsedSeconds(startedAtMs) {
@@ -112,12 +113,13 @@ function getValidFruitBuffInfo(userId, fromMs) {
 
 // Surowa (bez uwzględnienia carry) kwota zarobku za okno [fromMs, toMs), poprawnie podzielona na
 // KAŻDEJ granicy, która mieści się w tym oknie: wygaśnięciu zapamiętanego buffa owocowego (znamy
-// dokładny moment - patrz fruitBuffInfo) i zmianie konfiguracji kanału przez admina w panelu
-// (wykrywanej po zmianie channel_config.updated_at - patrz channelSnapshot). Obie granice mogą
-// wystąpić niezależnie od siebie w tym samym oknie, więc liczymy to ogólnie: zbieramy wszystkie
-// istotne punkty podziału, sortujemy i dla każdego powstałego odcinka dobieramy właściwy
-// bonus/konfigurację kanału. Liczymy w pełnej precyzji milisekundowej (żadnego pośredniego
-// zaokrąglania do sekund per odcinek), żeby podział nie tracił ułamków sekund na granicach.
+// dokładny moment - patrz fruitBuffInfo) i KAŻDEJ zmianie konfiguracji kanału przez admina w
+// panelu w tym oknie (patrz channelSnapshot i getChannelConfigHistorySince - może ich być
+// więcej niż jedna między dwoma rozliczeniami, dlatego używamy pełnej historii, a nie tylko
+// porównania "migawka sprzed vs stan teraz", które widziałoby wyłącznie ostatnią z nich).
+// Zbieramy wszystkie istotne punkty podziału, sortujemy i dla każdego powstałego odcinka
+// dobieramy właściwy bonus/konfigurację kanału. Liczymy w pełnej precyzji milisekundowej (żadnego
+// pośredniego zaokrąglania do sekund per odcinek), żeby podział nie tracił ułamków sekund.
 //
 // To jest JEDYNE miejsce liczące pieniądze za upływ czasu - i settleEarningWindow (rzeczywiste
 // rozliczenie), i getLiveMoney (podgląd na żywo) korzystają z tej samej funkcji, więc wynik nie
@@ -127,33 +129,39 @@ function rawEarningAmount(userId, fromMs, toMs) {
   if (toMs <= fromMs) return 0;
 
   const fruitInfo = getValidFruitBuffInfo(userId, fromMs);
-  const cachedChannel = channelSnapshot.get(userId);
-  const liveChannel = snapshotChannelConfig(userId);
-  const channelChangedAt =
-    cachedChannel && liveChannel && liveChannel.updated_at !== cachedChannel.updated_at
-      ? liveChannel.updated_at
-      : null;
+
+  const session = activeVoiceSessions.get(userId);
+  const startingChannel = channelSnapshot.get(userId) ?? snapshotChannelConfig(userId);
+  const channelChanges = session
+    ? getChannelConfigHistorySince(session.channelId, fromMs).filter((c) => c.changedAt < toMs)
+    : [];
 
   const boundaries = new Set([fromMs, toMs]);
   if (fruitInfo && fruitInfo.expiresAtMs > fromMs && fruitInfo.expiresAtMs < toMs) {
     boundaries.add(fruitInfo.expiresAtMs);
   }
-  if (channelChangedAt !== null && channelChangedAt > fromMs && channelChangedAt < toMs) {
-    boundaries.add(channelChangedAt);
+  for (const change of channelChanges) {
+    boundaries.add(change.changedAt);
   }
   const points = [...boundaries].sort((a, b) => a - b);
 
   let total = 0;
+  let currentChannelConfig = startingChannel;
+  let changeIndex = 0;
   for (let i = 0; i < points.length - 1; i += 1) {
     const segFrom = points[i];
     const segTo = points[i + 1];
     if (segTo <= segFrom) continue;
 
-    const bonusOverride = fruitInfo && fruitInfo.expiresAtMs > segFrom ? fruitInfo.bonus : undefined;
-    const channelForSegment =
-      channelChangedAt !== null && segFrom >= channelChangedAt ? liveChannel : (cachedChannel ?? liveChannel);
+    // Zastosuj wszystkie zmiany kanału wchodzące w życie dokładnie na starcie tego odcinka
+    // (zwykle jedna, ale nic nie stoi na przeszkodzie, żeby dwie trafiły w tę samą milisekundę).
+    while (changeIndex < channelChanges.length && channelChanges[changeIndex].changedAt === segFrom) {
+      currentChannelConfig = channelChanges[changeIndex];
+      changeIndex += 1;
+    }
 
-    total += ((segTo - segFrom) / 1000) * currentMoneyMultiplier(userId, bonusOverride, channelForSegment);
+    const bonusOverride = fruitInfo && fruitInfo.expiresAtMs > segFrom ? fruitInfo.bonus : undefined;
+    total += ((segTo - segFrom) / 1000) * currentMoneyMultiplier(userId, bonusOverride, currentChannelConfig);
   }
   return total;
 }

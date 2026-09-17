@@ -10,7 +10,7 @@
     <p style="color:#f05a5a">Dane zmieniły się (np. bot dopisał aktywność), zanim zapisano ten formularz — nie nadpisano ich. Wartości poniżej są aktualne, sprawdź je i zapisz ponownie.</p>
   <% } %>
   <form method="POST" action="/users/<%= user.user_id %>">
-    <input type="hidden" name="lastSeenAtLoad" value="<%= user.last_seen %>" />
+    <input type="hidden" name="versionAtLoad" value="<%= user.version %>" />
     <div class="form-grid">
       <div>
         <label>Wiadomości</label>
